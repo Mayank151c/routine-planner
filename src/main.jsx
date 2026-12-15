@@ -15,7 +15,7 @@ const sortGoalsByPriority = goals => [...goals].sort((a, b) =>
 );
 const icons = {
   dashboard: "⌂", tasks: "✓", habits: "flame", goals: "target", journey: "⚑",
-  analytics: "chart", notifications: "♢", settings: "⚙"
+  analytics: "chart", notifications: "bell", settings: "⚙"
 };
 function loadState() {
   try {
@@ -62,6 +62,22 @@ function loadState() {
 
 function Dashboard({ state, allPoints, pointsToday, onComplete, onUndo, navigate, openModal }) {
   const target = state.settings.dailyTarget || 50;
+  const currentDate = effectiveToday(state.settings);
+  const currentDay = new Date(`${currentDate}T12:00:00Z`).getUTCDay();
+  const mondayOffset = currentDay === 0 ? -6 : 1 - currentDay;
+  const weekPoints = Array.from({ length: 7 }, (_, index) => {
+    const date = shiftCalendarDate(currentDate, mondayOffset + index);
+    const amount = state.ledger
+      .filter(entry => (entry.occurrenceDate || entry.date) === date)
+      .reduce((sum, entry) => sum + entry.amount, 0);
+    return {
+      date,
+      amount,
+      achieved: amount >= target,
+      label: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][index]
+    };
+  });
+  const maxWeekPoints = Math.max(target, 1, ...weekPoints.map(day => day.amount));
   const taskEntries = state.tasks.flatMap(task =>
     Array.from({ length: Math.min(task.completions + 1, task.maxRepetitions) }, (_, repetition) => ({ task, repetition }))
   );
@@ -105,7 +121,7 @@ function Dashboard({ state, allPoints, pointsToday, onComplete, onUndo, navigate
         <section className="panel chart-panel">
           <PanelHeader title="Points trend" action="This week" onAction={() => navigate("Analytics")} />
           <div className="bar-chart">
-            {[42,58,36,72,64,84,55].map((height, i) => <div key={i}><i style={{ height: `${height}%` }} /><span>{["Mon","Tue","Wed","Thu","Fri","Sat","Sun"][i]}</span></div>)}
+            {weekPoints.map(day => <div key={day.date} title={`${formatDate(day.date)}: ${day.amount} points · ${day.achieved ? "Target achieved" : `${Math.max(0, target - day.amount)} remaining`}`}><i className={day.achieved ? "target-met" : "target-missed"} style={{ height: `${Math.max(3, day.amount / maxWeekPoints * 100)}%` }} /><span>{day.label}</span></div>)}
           </div>
         </section>
 
@@ -124,6 +140,10 @@ function CoinIcon() {
   return <svg className="coin-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M14.8 8.7c-.7-.6-1.6-.9-2.8-.9-1.5 0-2.6.7-2.6 1.8 0 2.8 5.2 1 5.2 3.8 0 1.1-1.1 1.9-2.7 1.9-1.2 0-2.3-.4-3.1-1.1M12 5.9v2M12 15.3v2" /></svg>;
 }
 
+function BellIcon() {
+  return <svg className="bell-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 9a5.5 5.5 0 0 1 11 0c0 6 2.5 6 2.5 7H4c0-1 2.5-1 2.5-7ZM10 19h4" /></svg>;
+}
+
 function TrashIcon() {
   return <svg className="trash-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13M10 11v5M14 11v5" /></svg>;
 }
@@ -132,6 +152,7 @@ function NavigationIcon({ name }) {
   if (name === "habits") return <svg className="nav-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M13.5 3.5c.8 3.2-1.5 4.3-3 6.2-1.3 1.7-.8 3.4.4 4.2-.2-1.7.9-2.8 2.2-3.8.3 2.5 3.5 3 3.5 5.7 0 2.8-2.3 4.7-5 4.7-3.4 0-6.1-2.5-6.1-6 0-4.8 4.6-7.4 8-11Z" /></svg>;
   if (name === "goals") return <svg className="nav-svg" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="13" r="7" /><circle cx="11" cy="13" r="3" /><path d="m14 10 6-6M16 4h4v4" /></svg>;
   if (name === "analytics") return <svg className="nav-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19V9M11 19V5M17 19v-7M3 21h18" /></svg>;
+  if (name === "notifications") return <BellIcon />;
   return <span>{icons[name]}</span>;
 }
 
@@ -468,7 +489,7 @@ function effectiveToday(settings) {
     : todayKey(settings.timezone);
 }
 
-function App({ initialState, onPersist, account, syncState, onSignOut }) {
+function App({ initialState, onPersist, account, syncState, onSignOut, localDemo = false }) {
   const [state, setState] = useState(() => initialState || loadState());
   const [section, setSection] = useState("Dashboard");
   const [noticeOpen, setNoticeOpen] = useState(false);
@@ -476,12 +497,12 @@ function App({ initialState, onPersist, account, syncState, onSignOut }) {
   const [toast, setToast] = useState("");
 
   useEffect(() => {
-    localStorage.setItem("rhythm-state", JSON.stringify(state));
+    if (!localDemo) localStorage.setItem("rhythm-state", JSON.stringify(state));
     if (onPersist) {
       const timeout = setTimeout(() => onPersist(state), 600);
       return () => clearTimeout(timeout);
     }
-  }, [state, onPersist]);
+  }, [state, onPersist, localDemo]);
   useEffect(() => { if (toast) { const id = setTimeout(() => setToast(""), 2600); return () => clearTimeout(id); } }, [toast]);
 
   const unread = state.notifications.filter(n => !n.read && !n.dismissed).length;
@@ -731,7 +752,7 @@ function App({ initialState, onPersist, account, syncState, onSignOut }) {
           <div className="top-actions">
             {state.settings.showTestDate && <label className="test-date-control">Test date<input type="date" value={state.settings.testDate || currentDate} onChange={event => setState(current => ({ ...current, settings: { ...current.settings, testDate: event.target.value } }))} /></label>}
             <div className="header-points" aria-label={`All-time points: ${allPoints}`}><CoinIcon /><span><small>All-time points</small><strong>{allPoints}</strong></span></div>
-            <button className="icon-button" aria-label="Notifications" onClick={() => setNoticeOpen(!noticeOpen)}>♢{unread > 0 && <span>{unread}</span>}</button>
+            <button className="icon-button notification-button" aria-label="Notifications" onClick={() => setNoticeOpen(!noticeOpen)}><BellIcon />{unread > 0 && <span>{unread}</span>}</button>
           </div>
           {noticeOpen && <NotificationPanel state={state} setState={setState} navigate={navigate} close={() => setNoticeOpen(false)} />}
         </header>
@@ -1008,7 +1029,7 @@ function Modal({ kind, record, state, setState, close, notify }) {
   );
 }
 
-function AuthScreen({ onSignIn, onCreateAccount }) {
+function AuthScreen({ onSignIn, onCreateAccount, onDemo }) {
   const [mode, setMode] = useState("login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -1040,6 +1061,9 @@ function AuthScreen({ onSignIn, onCreateAccount }) {
           {error && <p className="auth-error">{error}</p>}
           <button className="primary-button auth-submit" disabled={busy}>{busy ? "Please wait…" : mode === "login" ? "Sign in" : "Create account"}</button>
         </form>
+        <div className="auth-divider"><span>or</span></div>
+        <button className="secondary-button auth-submit" onClick={onDemo}>Try demo workspace</button>
+        <small className="demo-disclaimer">Uses isolated local sample data and never writes to Firebase.</small>
       </section>
     </main>
   );
@@ -1081,6 +1105,7 @@ function AppRoot() {
   const [offlineReady, setOfflineReady] = useState(false);
   const [installPrompt, setInstallPrompt] = useState(null);
   const [updateServiceWorker, setUpdateServiceWorker] = useState(null);
+  const [demoMode, setDemoMode] = useState(false);
 
   useEffect(() => {
     if (!firebaseConfigured) return;
@@ -1169,11 +1194,14 @@ function AppRoot() {
     }
   }, [user]);
 
-  if (!firebaseConfigured) return <><App />{pwaBanner}</>;
+  if (!firebaseConfigured || demoMode) {
+    const demoAccount = demoMode ? { email: "demo@rhythm.local", displayName: "Demo user" } : null;
+    return <><App localDemo={demoMode} initialState={demoMode ? createDemoSeedState() : undefined} account={demoAccount} syncState={demoMode ? "Local demo — no cloud sync" : "Personal workspace"} onSignOut={demoMode ? () => setDemoMode(false) : undefined} />{pwaBanner}</>;
+  }
   if (user === undefined) return <><div className="app-loading">Connecting…</div>{pwaBanner}</>;
   if (cloudLoading) return <><div className="app-loading">Loading your cloud workspace…</div>{pwaBanner}</>;
   if (loadError) return <><div className="app-loading error">{loadError}<button className="secondary-button" onClick={() => window.location.reload()}>Retry</button></div>{pwaBanner}</>;
-  if (!user) return <><AuthScreen onSignIn={loginWithEmail} onCreateAccount={createAccountWithEmail} />{pwaBanner}</>;
+  if (!user) return <><AuthScreen onSignIn={loginWithEmail} onCreateAccount={createAccountWithEmail} onDemo={() => setDemoMode(true)} />{pwaBanner}</>;
   if (needsSetup || !initialState) {
     const initialize = async state => {
       setSyncState("Saving workspace…");

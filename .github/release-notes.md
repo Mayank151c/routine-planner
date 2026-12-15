@@ -31,5 +31,6 @@
 - Replaced Habits, Goals, and Analytics navigation glyphs with consistent SVG icons.
 - Added Firebase Hosting SPA configuration and project deployment commands for `rhythm-e22e4`.
 - Added installable PWA support, offline app-shell caching, Firebase IndexedDB persistence, queued sync status, and prompt-based service-worker updates.
+- Dashboard points trend now uses weekly ledger data with target-status colors, a bell SVG replaces the notification glyph, and a safe local demo workspace is available from sign-in.
 - Added Firebase email/password authentication, Firestore user-state sync, explicit local migration, emulator configuration, and setup documentation.
 - Added a Settings action to restore the managed demo seed after resetting local data.

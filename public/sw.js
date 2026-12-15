@@ -5,11 +5,15 @@ const CORE_ASSETS = ["/", "/manifest.webmanifest", "/icons/rhythm-192.svg", "/ic
 self.addEventListener("install", event => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE_NAME);
-    const navigationResponse = await fetch("/");
+    const navigationResponse = await fetch(`/?build=${BUILD_ID}`, { cache: "no-store" });
     const navigationHtml = await navigationResponse.clone().text();
     const assetPaths = [...navigationHtml.matchAll(/(?:src|href)="([^"]+\.(?:js|css))"/g)].map(match => match[1]);
     await cache.put("/", navigationResponse);
-    await cache.addAll([...CORE_ASSETS.slice(1), ...assetPaths]);
+    await Promise.all([...CORE_ASSETS.slice(1), ...assetPaths].map(async assetPath => {
+      const response = await fetch(assetPath, { cache: "no-store" });
+      if (!response.ok) throw new Error(`Unable to cache ${assetPath}`);
+      await cache.put(assetPath, response);
+    }));
   })());
 });
 
