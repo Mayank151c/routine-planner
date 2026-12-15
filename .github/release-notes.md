@@ -1,4 +1,34 @@
 # Initial changes are already documented in app_build_spec.md
 
 # release-1.0
-- 
+- Added safe task-completion corrections so users can undo an accidental check.
+- Preserved completion history by recording linked negative ledger adjustments instead of deleting point awards.
+- Display repeatable tasks progressively: each completed row reveals the next repetition, and undo collapses that extra row.
+- Completed tasks can be reverted by clicking their check button again, without a separate Undo control.
+- Separated documented demo seed data from reusable new-user defaults and settings.
+- Moved all-time points with its coin icon into the app header and removed it from Dashboard metric cards.
+- Removed the points-today Dashboard metric; today’s earned points remain visible in the daily-target panel.
+- Removed the placeholder best-streak Dashboard metric until it is calculated from actual history.
+- Applied configured timezone day boundaries while storing task creation and point-event timestamps as UTC.
+- Added a trash icon and confirmation dialog for task deletion, reversing only currently active completion awards.
+- Added editable task points with the calculated suggestion shown and a quick reset to suggested points.
+- Expanded demo seed history to cover the last three months, including task completions, points, milestones, habits, and notifications.
+- Added detailed hour-based goals linked to tasks, with every task repetition contributing its configured hours and no manual progress button.
+- Goal percentages now display with a maximum of one decimal place.
+- Added Low/Medium/High goal priority and sorted goal lists by priority.
+- Added goal editing, automatic Completed grouping, and completion-date filters with a hide/show control.
+- Replaced static Analytics with timezone-aware date ranges, real ledger totals, completion rates, category points, charts, and custom dates.
+- Removed the redundant global Add new button; creation remains available in each relevant section.
+- Defaulted completed goals to the last 7 days and removed the redundant show toggle.
+- Added a disabled-by-default Settings option to expose a topbar test-date override across date-sensitive workflows.
+- Capped all suggested task points at 10 and updated demo task and ledger values to use the new matrix.
+- Added optional habit links to tasks with once-per-day habit occurrence tracking and correction history.
+- Removed the manual habit completion button; linked task completions are now the only completion action.
+- Habit heatmaps now show only the current month; streak and consistency are calculated from the full dated history since habit start.
+- Increased heatmap contrast for uncompleted and future-day cells.
+- Removed the Journey navigation and moved 21/50/90-day tiered task bonuses into habit configuration and tracking.
+- Added per-user habit visibility controls in the Habits page and Settings while preserving linked task history.
+- Replaced Habits, Goals, and Analytics navigation glyphs with consistent SVG icons.
+- Added Firebase Hosting SPA configuration and project deployment commands for `rhythm-e22e4`.
+- Added Firebase email/password authentication, Firestore user-state sync, explicit local migration, emulator configuration, and setup documentation.
+- Added a Settings action to restore the managed demo seed after resetting local data.

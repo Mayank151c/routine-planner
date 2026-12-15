@@ -16,7 +16,10 @@ The app should help a user build consistency and track progress without making m
 - A React-based frontend is an acceptable default. Use a maintainable component structure and responsive design.
 - Use Firebase Authentication for account access.
 - Use trusted server-side code for operations that must not be manipulated by the client, including points ledger updates, streak/milestone rewards and penalties, and hard-reset deletion.
+- Keep new-user defaults separate from local demo seed records. New users start with empty history and reusable product defaults; the demo seed is an isolated, documented factory for presentation data.
+- Generate at least 90 calendar days of deterministic demo history for tasks, points, milestones, habits, and notifications. Historical completion ids must remain distinct from active task completion ids.
 - Enforce Firestore Security Rules so users can access only their own data. Do not trust client-supplied user IDs, point totals, reward amounts, or authorization decisions.
+- Initial Firebase integration stores each user's full backward-compatible app state at `users/{uid}` with ownership-only rules. This phase supports Auth and sync, but points remain client-controlled until completion and milestone transactions move to trusted Callable Functions.
 - Keep the app usable if push notifications are unavailable. In-app notifications are the primary notification mechanism.
 - Before enabling any scheduled cloud jobs or web push infrastructure, verify current Firebase free-tier limits and pricing. Do not silently introduce paid dependencies.
 
@@ -76,6 +79,7 @@ Generate occurrences from the recurrence definition. Preserve historical occurre
 
 A task can optionally be completed more than once within its configured period.
 
+- Reveal one task row for each completed repetition plus the next pending repetition, up to the configured maximum. Undoing a completion removes the extra row again.
 - Minimum repetitions: 1.
 - Default maximum repetitions: 1.
 - The user can enable repeatability and set a higher maximum.
@@ -95,11 +99,12 @@ Calculate suggested points from importance and difficulty using this matrix:
 
 | Difficulty | Low importance | Medium importance | High importance |
 |---|---:|---:|---:|
-| Easy | 5 | 10 | 15 |
-| Medium | 15 | 25 | 35 |
-| Hard | 25 | 40 | 50 |
+| Easy | 2 | 3 | 4 |
+| Medium | 4 | 6 | 8 |
+| Hard | 6 | 8 | 10 |
 
-Allow the user to override the suggested value with a custom point value.
+Suggested points must not exceed 10. Allow the user to override the suggested value with a custom point value.
+Show the suggested task points and an editable points field in the creation form. The custom value can be reset to the current suggestion.
 
 ### Point award rules
 
@@ -109,6 +114,8 @@ Allow the user to override the suggested value with a custom point value.
 - Do not award points for merely creating, scheduling, or viewing a task.
 - Do not remove ordinary task points from past completed work.
 - Record every award and adjustment in an auditable points ledger.
+- Keep original completion awards immutable when a completion is corrected. Add a separate negative adjustment linked to the original transaction so accidental checks can be undone without rewriting history or duplicating points.
+- Deleting a task requires explicit confirmation. Reverse only point awards linked to currently active completions; pending tasks and historical completed occurrences must not have unrelated points removed.
 - Do not rely on a single mutable total as the source of truth. Derive balances and reports from ledger transactions or maintain a carefully reconciled cached balance.
 - Make point updates idempotent and server-validated.
 
@@ -138,6 +145,16 @@ Goals should be outcome-oriented and support:
 - Milestones or checkpoints.
 - Links to related tasks and habits.
 - Progress history so users can see how the goal changed over time.
+- A description and estimated hours required to complete.
+- Optional links from tasks with an hours-per-completion value. Every valid completion and repetition contributes those hours.
+- Task-driven progress only; no manual progress button. Undoing or deleting the linked completion appends a matching goal-progress reversal.
+- Tasks may optionally link to a habit. The first linked completion on a calendar day marks that habit complete; later repetitions do not duplicate the daily occurrence.
+- Habit cards show only the current month's calendar cells while streak and consistency use all dated history since the habit start date.
+- Users can hide habits without deleting them; hidden habit IDs are stored in settings and can be restored there.
+- Habits define 21/50/90-day bonus tiers. The active tier adds its configured bonus to every linked task completion, including repetitions; a broken streak resets the bonus.
+- Display goal progress with no more than one decimal place.
+- Give goals the same Low/Medium/High priority scale as tasks and sort goal lists from High to Low.
+- Let users edit goal details from the goal menu. Automatically move achieved goals to a Completed section, record their completion date, and filter or hide completed goals without deleting history.
 
 Examples include a weight target, completing an AI course, or reaching a savings target. Do not assume every goal is numeric; support a simple manually updated progress state too.
 
@@ -233,8 +250,11 @@ Apply the selected range consistently to relevant dashboard and analytics views,
 - Missed and overdue tasks.
 - Target achievement.
 - Previous-period comparisons.
+- Derive Analytics totals and charts from timezone-aware occurrence dates and net ledger transactions; aggregate long ranges into chart buckets while retaining full-range totals.
 
 Use the user's configured timezone for day boundaries and recurrence calculations. Default the initial timezone to Asia/Kolkata, but allow the user to change it. Store timestamps consistently (UTC) and calculate calendar periods using the user's timezone.
+
+Keep task due and occurrence values as timezone-neutral `YYYY-MM-DD` calendar dates. Event timestamps are stored as UTC ISO strings, with the timezone retained alongside the occurrence record to preserve the user's intended day.
 
 Keep historical completion and points records immutable except for explicit, auditable correction transactions.
 
@@ -413,6 +433,8 @@ The application is ready for initial release when all of the following work:
 - A user can create one-time and recurring tasks across all supported frequencies.
 - A user can configure repetition limits and cannot exceed them for the relevant period.
 - Completing a task creates exactly one valid completion record and exactly one corresponding point award.
+- Undoing a task completion preserves the original completion and award records, decrements the active completion count, and creates exactly one linked negative point adjustment.
+- Repeatable task rows appear progressively after each completion instead of showing all permitted repetitions upfront.
 - The default importance/difficulty matrix calculates the correct suggested points, and manual overrides work.
 - Historical completion and point records remain accurate after task edits.
 - Habits, goals, and discipline journeys can be created and tracked.

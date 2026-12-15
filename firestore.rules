@@ -2,6 +2,8 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
     match /users/{userId} {
+      // Temporary single-document phase. The client writes the full app state,
+      // so points are not authoritative until callable Functions are enabled.
       allow read, create, update: if request.auth != null && request.auth.uid == userId;
       allow delete: if false;
     }

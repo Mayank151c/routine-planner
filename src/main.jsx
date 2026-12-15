@@ -1,77 +1,85 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { createDefaultForm, createNewUserState, DEFAULT_CATEGORIES, DEFAULT_SETTINGS } from "./data/defaults";
+import { formatCalendarDate, shiftCalendarDate, shiftDate, todayKey, utcTimestamp } from "./data/dates";
+import { createDemoSeedState } from "./data/seed";
+import { firebaseConfigured } from "./firebase/client";
+import { createAccountWithEmail, loadCloudState, loginWithEmail, saveCloudState, signOutUser, subscribeToUser } from "./firebase/repository";
 import "./styles.css";
 
-const todayKey = () => new Date().toISOString().slice(0, 10);
-const shiftDate = (n) => {
-  const d = new Date();
-  d.setDate(d.getDate() + n);
-  return d.toISOString().slice(0, 10);
-};
+const createId = (prefix) => `${prefix}-${globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`}`;
+const priorityRank = { High: 0, Medium: 1, Low: 2 };
+const sortGoalsByPriority = goals => [...goals].sort((a, b) =>
+  (priorityRank[a.importance] ?? priorityRank.Medium) - (priorityRank[b.importance] ?? priorityRank.Medium)
+);
 const icons = {
-  dashboard: "⌂", tasks: "✓", habits: "↻", goals: "◎", journey: "⚑",
-  analytics: "▥", notifications: "♢", settings: "⚙"
+  dashboard: "⌂", tasks: "✓", habits: "flame", goals: "target", journey: "⚑",
+  analytics: "chart", notifications: "♢", settings: "⚙"
 };
-const seed = {
-  tasks: [
-    { id: "t1", title: "Morning workout", description: "Strength and mobility", category: "Health", importance: "High", difficulty: "Hard", dueDate: todayKey(), recurrence: "Daily", repeatable: true, maxRepetitions: 1, points: 50, completions: 1 },
-    { id: "t2", title: "Read 20 pages", description: "Atomic Habits", category: "Learning", importance: "Medium", difficulty: "Medium", dueDate: todayKey(), recurrence: "Daily", repeatable: false, maxRepetitions: 1, points: 25, completions: 0 },
-    { id: "t3", title: "Plan tomorrow", description: "Review calendar and priorities", category: "Personal", importance: "Medium", difficulty: "Easy", dueDate: todayKey(), recurrence: "Daily", repeatable: false, maxRepetitions: 1, points: 10, completions: 0 },
-    { id: "t4", title: "Deep work session", description: "Complete project brief", category: "Career", importance: "High", difficulty: "Hard", dueDate: todayKey(), recurrence: "Daily", repeatable: true, maxRepetitions: 2, points: 50, completions: 0 }
-  ],
-  habits: [
-    { id: "h1", title: "Exercise", category: "Health", streak: 12, consistency: 86, color: "#e47c61", history: [1,1,1,0,1,1,1,1,0,1,1,1,1,1] },
-    { id: "h2", title: "Meditate", category: "Personal", streak: 8, consistency: 79, color: "#7b91c9", history: [1,0,1,1,1,0,1,1,1,1,0,1,1,1] },
-    { id: "h3", title: "Read", category: "Learning", streak: 5, consistency: 71, color: "#72a789", history: [1,1,0,1,0,1,1,0,1,0,1,1,0,1] }
-  ],
-  goals: [
-    { id: "g1", title: "Complete React course", category: "Learning", targetDate: shiftDate(24), progress: 68, current: 68, target: 100, unit: "%" },
-    { id: "g2", title: "Save emergency fund", category: "Finance", targetDate: shiftDate(82), progress: 42, current: 42000, target: 100000, unit: "₹" },
-    { id: "g3", title: "Run a 10K", category: "Health", targetDate: shiftDate(48), progress: 55, current: 5.5, target: 10, unit: "km" }
-  ],
-  journeys: [
-    { id: "j1", title: "Early riser", habitId: "h1", duration: 21, startDate: shiftDate(-12), streak: 12, consistency: 86, rewards: [100], milestones: [21] }
-  ],
-  notifications: [
-    { id: "n1", type: "pending", title: "Today's remaining tasks", body: "3 tasks are still pending. Potential points: 85", date: todayKey(), read: false, dismissed: false },
-    { id: "n2", type: "milestone", title: "12-day streak!", body: "You are building momentum. 9 days to your 21-day milestone.", date: shiftDate(-1), read: false, dismissed: false },
-    { id: "n3", type: "progress", title: "Weekly progress", body: "You completed 82% of your planned tasks this week.", date: shiftDate(-3), read: true, dismissed: false }
-  ],
-  ledger: [
-    { id: "l1", type: "task", amount: 50, title: "Morning workout", date: todayKey() },
-    { id: "l2", type: "milestone", amount: 100, title: "21-day streak milestone", date: shiftDate(-8) },
-    { id: "l3", type: "task", amount: 25, title: "Read 20 pages", date: shiftDate(-1) }
-  ],
-  settings: { timezone: "Asia/Kolkata", graceHours: 48, dailyTime: "20:00", dailyTarget: 50, weeklyTarget: 500, monthlyTarget: 2000 }
-};
-
 function loadState() {
-  try { return JSON.parse(localStorage.getItem("rhythm-state")) || seed; } catch { return seed; }
+  try {
+    const savedState = JSON.parse(localStorage.getItem("rhythm-state"));
+    if (!savedState) return createDemoSeedState();
+    const goals = (savedState.goals || []).map(goal => goal.targetHours ? goal : ({
+      ...goal,
+      description: goal.description || "Complete linked tasks to make progress.",
+      importance: goal.importance || "Medium",
+      startDate: goal.startDate || todayKey(savedState.settings?.timezone || DEFAULT_SETTINGS.timezone),
+      targetHours: 30,
+      target: 30,
+      current: Math.min(30, Number(((goal.progress || 0) * 0.3).toFixed(1))),
+      unit: "hours"
+    })).map(goal => goal.current >= goal.target && !goal.completedAt ? {
+      ...goal,
+      completedAt: utcTimestamp(),
+      completedDate: todayKey(savedState.settings?.timezone || DEFAULT_SETTINGS.timezone),
+      progress: 100
+    } : goal);
+    const tasks = (savedState.tasks || []).map(task => task.goalId && !task.goalContributionHours
+      ? { ...task, goalContributionHours: 1 }
+      : task);
+    const habits = (savedState.habits || []).map(habit => ({
+      ...habit,
+      milestoneBonuses: habit.milestoneBonuses || { 21: 5, 50: 10, 90: 20 },
+      startDate: habit.startDate || habit.history?.[0]?.date || shiftDate(-(habit.history?.length || 1) + 1, savedState.settings?.timezone || DEFAULT_SETTINGS.timezone),
+      history: (habit.history || []).map((entry, index, history) => typeof entry === "number"
+        ? { date: shiftDate(index - history.length + 1, savedState.settings?.timezone || DEFAULT_SETTINGS.timezone), completed: entry }
+        : entry)
+    }));
+    return {
+      ...createNewUserState(),
+      ...savedState,
+      tasks,
+      goals,
+      habits,
+      settings: { ...DEFAULT_SETTINGS, ...savedState.settings }
+    };
+  } catch {
+    return createDemoSeedState();
+  }
 }
 
-function Dashboard({ state, allPoints, pointsToday, completedToday, onComplete, navigate, openModal }) {
-  const pending = state.tasks.filter(t => t.completions < t.maxRepetitions);
+function Dashboard({ state, allPoints, pointsToday, onComplete, onUndo, navigate, openModal }) {
   const target = state.settings.dailyTarget || 50;
+  const taskEntries = state.tasks.flatMap(task =>
+    Array.from({ length: Math.min(task.completions + 1, task.maxRepetitions) }, (_, repetition) => ({ task, repetition }))
+  );
   return (
     <div className="content">
-      <div className="metric-grid">
-        <MetricCard label="All-time points" value={allPoints} detail="+175 this week" accent="sage" />
-        <MetricCard label="Points today" value={pointsToday} detail={`${pointsToday}/${target} daily target`} accent="gold" />
-        <MetricCard label="Tasks completed" value={`${completedToday}/${state.tasks.length}`} detail="Today" accent="blue" />
-        <MetricCard label="Best streak" value="12 days" detail="Early riser journey" accent="coral" />
-      </div>
-
       <div className="dashboard-grid">
         <section className="panel tasks-panel">
           <PanelHeader title="Today's tasks" action="View all" onAction={() => navigate("Tasks")} />
           <div className="task-list">
-            {state.tasks.map(task => (
-              <div className={task.completions >= task.maxRepetitions ? "task-row done" : "task-row"} key={task.id}>
-                <button className="check" onClick={() => onComplete(task.id)} aria-label={`Complete ${task.title}`}>{task.completions >= task.maxRepetitions ? "✓" : ""}</button>
-                <div className="task-copy"><strong>{task.title}</strong><span>{task.category} · {task.recurrence}</span></div>
-                <span className="points-pill">+{task.points}</span>
-              </div>
-            ))}
+            {taskEntries.map(({ task, repetition }) => {
+              const completed = repetition < task.completions;
+              const linkedGoal = state.goals.find(goal => goal.id === task.goalId);
+              const linkedHabit = state.habits.find(habit => habit.id === task.habitId);
+              return <div className={completed ? "task-row done" : "task-row"} key={`${task.id}-${repetition}`}>
+                <button className="check" onClick={() => completed ? onUndo(task.id, repetition) : onComplete(task.id)} aria-label={`${completed ? "Undo" : "Complete"} ${task.title}${task.maxRepetitions > 1 ? `, repetition ${repetition + 1}` : ""}`}>{completed ? "✓" : ""}</button>
+                <div className="task-copy"><strong>{task.title}</strong><span>{task.category} · {task.recurrence}{task.maxRepetitions > 1 ? ` · ${repetition + 1} of ${task.maxRepetitions}` : ""}{linkedGoal ? ` · Goal: ${linkedGoal.title}` : ""}{linkedHabit ? ` · Habit: ${linkedHabit.title}` : ""}</span></div>
+                <span className="points-pill">+{getTaskAwardPoints(task, state)}</span>
+              </div>;
+            })}
           </div>
         </section>
 
@@ -86,9 +94,10 @@ function Dashboard({ state, allPoints, pointsToday, completedToday, onComplete, 
         <section className="panel habits-panel">
           <PanelHeader title="Habit rhythm" action="Manage" onAction={() => navigate("Habits")} />
           <div className="mini-habits">
-            {state.habits.map(h => (
-              <div className="mini-habit" key={h.id}><span className="habit-dot" style={{ background: h.color }}></span><strong>{h.title}</strong><div className="bar"><i style={{ width: `${h.consistency}%`, background: h.color }} /></div><b>{h.consistency}%</b></div>
-            ))}
+          {state.habits.map(h => {
+            const metrics = getHabitMetrics(h, effectiveToday(state.settings));
+            return <div className="mini-habit" key={h.id}><span className="habit-dot" style={{ background: h.color }}></span><strong>{h.title}</strong><div className="bar"><i style={{ width: `${metrics.consistency}%`, background: h.color }} /></div><b>{metrics.consistency}%</b></div>;
+          })}
           </div>
         </section>
 
@@ -101,13 +110,28 @@ function Dashboard({ state, allPoints, pointsToday, completedToday, onComplete, 
 
         <section className="panel goal-panel">
           <PanelHeader title="Goal progress" action="View goals" onAction={() => navigate("Goals")} />
-          {state.goals.slice(0, 3).map(goal => (
-            <div className="goal-row" key={goal.id}><div><strong>{goal.title}</strong><span>Due {formatDate(goal.targetDate)}</span></div><div className="goal-progress"><i style={{ width: `${goal.progress}%` }} /></div><b>{goal.progress}%</b></div>
+          {sortGoalsByPriority(state.goals.filter(goal => !goal.completedAt)).slice(0, 3).map(goal => (
+            <div className="goal-row" key={goal.id}><div><strong>{goal.title}</strong><span>Due {formatDate(goal.targetDate)}</span></div><div className="goal-progress"><i style={{ width: `${goal.progress}%` }} /></div><b>{formatGoalProgress(goal.progress)}</b></div>
           ))}
         </section>
       </div>
     </div>
   );
+}
+
+function CoinIcon() {
+  return <svg className="coin-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M14.8 8.7c-.7-.6-1.6-.9-2.8-.9-1.5 0-2.6.7-2.6 1.8 0 2.8 5.2 1 5.2 3.8 0 1.1-1.1 1.9-2.7 1.9-1.2 0-2.3-.4-3.1-1.1M12 5.9v2M12 15.3v2" /></svg>;
+}
+
+function TrashIcon() {
+  return <svg className="trash-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13M10 11v5M14 11v5" /></svg>;
+}
+
+function NavigationIcon({ name }) {
+  if (name === "habits") return <svg className="nav-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M13.5 3.5c.8 3.2-1.5 4.3-3 6.2-1.3 1.7-.8 3.4.4 4.2-.2-1.7.9-2.8 2.2-3.8.3 2.5 3.5 3 3.5 5.7 0 2.8-2.3 4.7-5 4.7-3.4 0-6.1-2.5-6.1-6 0-4.8 4.6-7.4 8-11Z" /></svg>;
+  if (name === "goals") return <svg className="nav-svg" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="13" r="7" /><circle cx="11" cy="13" r="3" /><path d="m14 10 6-6M16 4h4v4" /></svg>;
+  if (name === "analytics") return <svg className="nav-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19V9M11 19V5M17 19v-7M3 21h18" /></svg>;
+  return <span>{icons[name]}</span>;
 }
 
 function MetricCard({ label, value, detail, accent }) {
@@ -117,9 +141,154 @@ function PanelHeader({ title, action, onAction }) {
   return <div className="panel-header"><h2>{title}</h2>{action && <button onClick={onAction}>{action} ›</button>}</div>;
 }
 
-function TasksPage({ state, setState, onComplete, openModal }) {
+function TasksPage({ state, setState, onComplete, onUndo, openModal, notify }) {
   const [filter, setFilter] = useState("All");
+  const [taskToDelete, setTaskToDelete] = useState(null);
   const tasks = filter === "All" ? state.tasks : state.tasks.filter(t => t.category === filter);
+  const taskEntries = tasks.flatMap(task =>
+    Array.from({ length: Math.min(task.completions + 1, task.maxRepetitions) }, (_, repetition) => ({ task, repetition }))
+  );
+  const activeAwards = task => {
+    if (task.completions <= 0) return [];
+    const activeCompletionIds = new Set(task.completionIds || []);
+    return state.ledger.filter(entry =>
+      entry.type === "task" &&
+      entry.amount > 0 &&
+      activeCompletionIds.has(entry.completionId) &&
+      (entry.taskId ? entry.taskId === task.id : entry.title === task.title) &&
+      !state.ledger.some(adjustment => adjustment.reversesTransactionId === entry.id)
+    );
+  };
+  const deletePoints = taskToDelete ? activeAwards(taskToDelete).reduce((sum, entry) => sum + entry.amount, 0) : 0;
+  const confirmDelete = () => {
+    if (!taskToDelete) return;
+    const deletedTask = taskToDelete;
+    setState(s => {
+      const activeCompletionIds = new Set(deletedTask.completionIds || []);
+      const awards = deletedTask.completions <= 0 ? [] : s.ledger.filter(entry =>
+        entry.type === "task" &&
+        entry.amount > 0 &&
+        activeCompletionIds.has(entry.completionId) &&
+        (entry.taskId ? entry.taskId === deletedTask.id : entry.title === deletedTask.title) &&
+        !s.ledger.some(adjustment => adjustment.reversesTransactionId === entry.id)
+      );
+      const corrections = awards.map(entry => ({
+        id: createId("correction"),
+        taskId: deletedTask.id,
+        completionId: entry.completionId,
+        type: "task_adjustment",
+        reason: "task_deleted",
+        reversesTransactionId: entry.id,
+        amount: -entry.amount,
+        title: `Task deleted: ${entry.title}`,
+        date: effectiveToday(s.settings),
+        occurrenceDate: effectiveToday(s.settings),
+        createdAt: utcTimestamp(),
+        timeZone: s.settings.timezone
+      }));
+      const contributionIds = new Set(activeCompletionIds);
+      const activeGoalProgress = (s.goalProgress || []).filter(entry =>
+        entry.amount > 0 &&
+        contributionIds.has(entry.completionId) &&
+        entry.taskId === deletedTask.id &&
+        !(s.goalProgress || []).some(adjustment => adjustment.reversesTransactionId === entry.id)
+      );
+      const goalCorrections = activeGoalProgress.map(entry => ({
+        id: createId("goal-correction"),
+        goalId: entry.goalId,
+        taskId: entry.taskId,
+        completionId: entry.completionId,
+        amount: -entry.amount,
+        reason: "task_deleted",
+        reversesTransactionId: entry.id,
+        occurrenceDate: entry.occurrenceDate,
+        createdAt: utcTimestamp(),
+        timeZone: s.settings.timezone
+      }));
+      const habitProgress = deletedTask.completions <= 0 ? [] : (s.habitOccurrences || []).filter(entry =>
+        !entry.reversesOccurrenceId &&
+        activeCompletionIds.has(entry.completionId) &&
+        entry.taskId === deletedTask.id &&
+        !(s.habitOccurrences || []).some(adjustment => adjustment.reversesOccurrenceId === entry.id)
+      );
+      const habitReplacements = new Map();
+      habitProgress.forEach(entry => {
+        const replacementTask = s.tasks.find(task =>
+          task.id !== deletedTask.id &&
+          task.habitId === entry.habitId &&
+          task.completions > 0
+        );
+        const replacement = replacementTask && s.ledger.find(award =>
+          award.type === "task" &&
+          award.amount > 0 &&
+          award.taskId === replacementTask.id &&
+          (award.occurrenceDate || award.date) === entry.date &&
+          replacementTask.completionIds?.includes(award.completionId) &&
+          !s.ledger.some(adjustment => adjustment.reversesTransactionId === award.id)
+        );
+        if (replacement) habitReplacements.set(entry.id, replacement);
+      });
+      const reversibleHabitProgress = habitProgress.filter(entry => !habitReplacements.has(entry.id));
+      const habitCorrections = reversibleHabitProgress.map(entry => ({
+        id: createId("habit-correction"),
+        habitId: entry.habitId,
+        taskId: entry.taskId,
+        completionId: entry.completionId,
+        type: "habit_adjustment",
+        reason: "task_deleted",
+        previousHistoryValue: entry.previousHistoryValue,
+        previousHistoryExists: entry.previousHistoryExists,
+        previousStreak: entry.previousStreak,
+        previousConsistency: entry.previousConsistency,
+        reversesOccurrenceId: entry.id,
+        date: entry.date,
+        createdAt: utcTimestamp(),
+        timeZone: s.settings.timezone
+      }));
+      return {
+        ...s,
+        tasks: s.tasks.filter(task => task.id !== deletedTask.id),
+        ledger: [...corrections, ...s.ledger],
+        habitOccurrences: [
+          ...habitCorrections,
+          ...(s.habitOccurrences || []).map(entry => habitReplacements.has(entry.id) ? {
+            ...entry,
+            taskId: habitReplacements.get(entry.id).taskId,
+            completionId: habitReplacements.get(entry.id).completionId
+          } : entry)
+        ],
+        habits: s.habits.map(habit => {
+          if (!reversibleHabitProgress.some(entry => entry.habitId === habit.id)) return habit;
+          const progress = reversibleHabitProgress.find(entry => entry.habitId === habit.id);
+          const history = progress.previousHistoryExists
+            ? updateHabitHistory(habit.history, progress.date, progress.previousHistoryValue ?? 0)
+            : habit.history.filter(entry => entry.date !== progress.date);
+          return {
+            ...habit,
+            streak: progress.previousStreak ?? Math.max(0, habit.streak - 1),
+            history,
+            consistency: progress.previousConsistency ?? Math.round((history.filter(Boolean).length / Math.max(1, history.length)) * 100)
+          };
+        }),
+        goalProgress: [...goalCorrections, ...(s.goalProgress || [])],
+        goals: s.goals.map(goal => activeGoalProgress.some(entry => entry.goalId === goal.id)
+          ? (() => {
+            const hoursRemoved = activeGoalProgress.filter(entry => entry.goalId === goal.id).reduce((sum, entry) => sum + entry.amount, 0);
+            const current = Number(Math.max(0, goal.current - hoursRemoved).toFixed(2));
+            return {
+            ...goal,
+            current,
+            progress: Math.max(0, (current / goal.target) * 100),
+            completedAt: current >= goal.target ? goal.completedAt : null,
+            completedDate: current >= goal.target ? goal.completedDate : null
+            };
+          })()
+          : goal)
+      };
+    });
+    setTaskToDelete(null);
+    notify(`${deletedTask.title} deleted`);
+  };
   return (
     <div className="content">
       <div className="page-toolbar">
@@ -128,100 +297,411 @@ function TasksPage({ state, setState, onComplete, openModal }) {
       </div>
       <section className="panel table-panel">
         <div className="task-table-head"><span>Task</span><span>Schedule</span><span>Points</span><span>Status</span></div>
-        {tasks.map(task => (
-          <div className="task-table-row" key={task.id}>
-            <div className="task-cell"><button className="check" onClick={() => onComplete(task.id)}>{task.completions >= task.maxRepetitions ? "✓" : ""}</button><div><strong>{task.title}</strong><span>{task.category} · {task.importance} · {task.difficulty}</span></div></div>
-            <span>{task.recurrence} · {formatDate(task.dueDate)}</span><b className="points-pill">+{task.points}</b>
-            <div className="status-wrap"><span className={task.completions >= task.maxRepetitions ? "status complete" : "status"}>{task.completions >= task.maxRepetitions ? "Completed" : `${task.completions}/${task.maxRepetitions} done`}</span><button className="delete-button" onClick={() => setState(s => ({ ...s, tasks: s.tasks.filter(t => t.id !== task.id) }))}>···</button></div>
-          </div>
-        ))}
+        {taskEntries.map(({ task, repetition }) => {
+          const completed = repetition < task.completions;
+          const linkedGoal = state.goals.find(goal => goal.id === task.goalId);
+          const linkedHabit = state.habits.find(habit => habit.id === task.habitId);
+          return <div className="task-table-row" key={`${task.id}-${repetition}`}>
+            <div className="task-cell"><button className={`check${completed ? " checked" : ""}`} onClick={() => completed ? onUndo(task.id, repetition) : onComplete(task.id)} aria-label={`${completed ? "Undo" : "Complete"} ${task.title}${task.maxRepetitions > 1 ? `, repetition ${repetition + 1}` : ""}`}>{completed ? "✓" : ""}</button><div><strong>{task.title}</strong><span>{task.category} · {task.importance} · {task.difficulty}{task.maxRepetitions > 1 ? ` · ${repetition + 1}/${task.maxRepetitions}` : ""}{linkedGoal ? ` · Goal: ${linkedGoal.title}` : ""}{linkedHabit ? ` · Habit: ${linkedHabit.title}` : ""}</span></div></div>
+            <span>{task.recurrence} · {formatDate(task.dueDate)}</span><b className="points-pill">+{getTaskAwardPoints(task, state)}</b>
+            <div className="status-wrap"><span className={completed ? "status complete" : "status"}>{completed ? "Completed" : "Pending"}</span><button className="delete-button" aria-label={`Delete ${task.title}`} onClick={() => setTaskToDelete(task)}><TrashIcon /></button></div>
+          </div>;
+        })}
       </section>
+      {taskToDelete && (
+        <div className="modal-backdrop" onMouseDown={event => event.target === event.currentTarget && setTaskToDelete(null)}>
+          <section className="confirmation-modal" role="alertdialog" aria-modal="true" aria-labelledby="delete-task-title" aria-describedby="delete-task-description">
+            <div className="confirmation-icon"><TrashIcon /></div>
+            <h2 id="delete-task-title">Delete “{taskToDelete.title}”?</h2>
+            <p id="delete-task-description">This removes the task and reverses {deletePoints} active {deletePoints === 1 ? "point" : "points"}. The original completion history remains in the ledger.</p>
+            <div className="modal-actions">
+              <button className="secondary-button" onClick={() => setTaskToDelete(null)}>Cancel</button>
+              <button className="danger-button" onClick={confirmDelete}>Delete task</button>
+            </div>
+          </section>
+        </div>
+      )}
     </div>
   );
 }
 
-function HabitsPage({ state, openModal, notify }) {
+function HabitsPage({ state, setState, openModal }) {
+  const currentDate = effectiveToday(state.settings);
+  const currentMonth = currentDate.slice(0, 7);
+  const daysInMonth = new Date(Number(currentMonth.slice(0, 4)), Number(currentMonth.slice(5, 7)), 0).getDate();
+  const hiddenHabitIds = state.settings.hiddenHabitIds || [];
+  const visibleHabits = state.habits.filter(habit => !hiddenHabitIds.includes(habit.id));
+  const hideHabit = habitId => setState(current => ({
+    ...current,
+    settings: {
+      ...current.settings,
+      hiddenHabitIds: [...new Set([...(current.settings.hiddenHabitIds || []), habitId])]
+    }
+  }));
   return (
     <div className="content">
       <div className="page-toolbar"><h2>Consistency, not perfection</h2><button className="secondary-button" onClick={() => openModal("habit")}>+ New habit</button></div>
       <div className="cards-grid">
-        {state.habits.map(habit => (
+        {visibleHabits.map(habit => {
+          const metrics = getHabitMetrics(habit, currentDate);
+          const activeBonus = getHabitBonus(habit, metrics.streak);
+          return (
           <section className="panel habit-card" key={habit.id}>
-            <div className="habit-card-head"><span className="habit-icon" style={{ background: habit.color }}>↻</span><button>···</button></div>
+            <div className="habit-card-head"><span className="habit-icon" style={{ background: habit.color }}><NavigationIcon name="habits" /></span><button className="habit-hide-button" aria-label={`Hide ${habit.title}`} title="Hide habit" onClick={() => hideHabit(habit.id)}>Hide</button></div>
             <h2>{habit.title}</h2><p>{habit.category} · Daily</p>
-            <div className="habit-stats"><div><strong>{habit.streak}</strong><span>day streak</span></div><div><strong>{habit.consistency}%</strong><span>consistency</span></div></div>
-            <div className="heatmap">{habit.history.map((v,i) => <i key={i} className={v ? "on" : ""} style={v ? { background: habit.color } : {}} />)}</div>
-            <button className="complete-button" onClick={() => notify(`${habit.title} completed for today`)}>✓ Mark complete</button>
+            <div className="habit-stats"><div><strong>{metrics.streak}</strong><span>day streak</span></div><div><strong>{metrics.consistency}%</strong><span>all-time consistency</span></div></div>
+            <small className="habit-since">Tracking since {formatDate(habit.startDate)}</small>
+            <div className="habit-milestones"><span>Milestones</span><b>21d +{habit.milestoneBonuses[21]}</b><b>50d +{habit.milestoneBonuses[50]}</b><b>90d +{habit.milestoneBonuses[90]}</b><small>{activeBonus ? `Active task bonus: +${activeBonus} pts` : "No streak bonus active"}</small></div>
+            <div className="heatmap month-heatmap">{Array.from({ length: daysInMonth }, (_, index) => {
+              const date = `${currentMonth}-${String(index + 1).padStart(2, "0")}`;
+              const completed = habitHistoryForDate(habit, date);
+              const available = date >= habit.startDate && date <= currentDate;
+              return <i key={date} className={completed ? "on" : available ? "missed" : "future"} title={`${formatDate(date)}: ${completed ? "Complete" : available ? "Not completed" : "Not available"}`} style={completed ? { background: habit.color } : {}} />;
+            })}</div>
           </section>
-        ))}
+        );})}
       </div>
+      {hiddenHabitIds.length > 0 && <p className="hidden-habits-note">{hiddenHabitIds.length} hidden {hiddenHabitIds.length === 1 ? "habit" : "habits"}. Restore visibility from Settings.</p>}
     </div>
   );
 }
 
-function GoalsPage({ state, openModal, setState, notify }) {
-  const update = (id, amount) => {
-    setState(s => ({ ...s, goals: s.goals.map(g => g.id === id ? { ...g, progress: Math.min(100, g.progress + amount), current: typeof g.current === "number" ? g.current + amount : g.current } : g) }));
-    notify("Goal progress updated");
-  };
+function GoalsPage({ state, openModal }) {
+  const [completedRange, setCompletedRange] = useState("7");
+  const goals = sortGoalsByPriority(state.goals);
+  const activeGoals = goals.filter(goal => !goal.completedAt);
+  const completedGoals = goals.filter(goal => goal.completedAt).filter(goal => {
+    if (completedRange === "all") return true;
+    const cutoff = shiftDate(-Number(completedRange), state.settings.timezone, new Date(`${effectiveToday(state.settings)}T12:00:00Z`));
+    return goal.completedDate >= cutoff;
+  });
+  const renderGoal = goal => (
+    <section className={`panel goal-card${goal.completedAt ? " completed-goal" : ""}`} key={goal.id}>
+      <div className="goal-card-top"><div className="goal-chips"><span className="category-chip">{goal.category}</span><span className={`priority-chip ${goal.importance.toLowerCase()}`}>{goal.importance} priority</span></div><button className="goal-menu-button" aria-label={`Edit ${goal.title}`} onClick={() => openModal("goal", goal)}>•••</button></div>
+      <h2>{goal.title}</h2>
+      <p>{goal.description || "Complete linked tasks to make progress."}</p>
+      <p>Target: {goal.targetHours || goal.target} hours · Due {formatDate(goal.targetDate)}</p>
+      <div className="goal-big"><strong>{formatGoalProgress(goal.progress)}</strong><span>{Math.min(goal.current, goal.target)} of {goal.target} hours</span></div>
+      <div className="goal-bar"><i style={{ width: `${goal.progress}%` }} /></div>
+      <small className="goal-help">{goal.completedAt ? `Completed ${formatDate(goal.completedDate)}` : "Progress updates by the task's estimated hours on every completion."}</small>
+    </section>
+  );
   return (
     <div className="content">
       <div className="page-toolbar"><h2>Your goals</h2><button className="secondary-button" onClick={() => openModal("goal")}>+ New goal</button></div>
-      <div className="cards-grid">
-        {state.goals.map(goal => (
-          <section className="panel goal-card" key={goal.id}>
-            <div className="goal-card-top"><span className="category-chip">{goal.category}</span><button>···</button></div>
-            <h2>{goal.title}</h2>
-            <p>Due {formatDate(goal.targetDate)}</p>
-            <div className="goal-big"><strong>{goal.progress}%</strong><span>{goal.unit === "%" ? "progress" : `${goal.unit}${goal.current.toLocaleString()} of ${goal.unit}${goal.target.toLocaleString()}`}</span></div>
-            <div className="goal-bar"><i style={{ width: `${goal.progress}%` }} /></div>
-            <button className="complete-button" onClick={() => update(goal.id, 5)}>+ Update progress</button>
-          </section>
-        ))}
-      </div>
+      <div className="cards-grid">{activeGoals.map(renderGoal)}</div>
+      {!activeGoals.length && <section className="panel completed-empty"><p>No active goals.</p></section>}
+      <section className="completed-goals-section">
+        <div className="completed-goals-head">
+          <div><h2>Completed goals</h2><span>{completedGoals.length} shown</span></div>
+          <div className="completed-goal-controls">
+            <label>Completed<select value={completedRange} onChange={event => setCompletedRange(event.target.value)}><option value="all">All time</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="90">Last 90 days</option></select></label>
+          </div>
+        </div>
+        <div className="cards-grid">{completedGoals.map(renderGoal)}</div>
+        {!completedGoals.length && <section className="panel completed-empty"><p>No completed goals in this date range.</p></section>}
+      </section>
     </div>
   );
 }
 function pointMatrix(importance, difficulty) {
-  return ({ Easy: { Low: 5, Medium: 10, High: 15 }, Medium: { Low: 15, Medium: 25, High: 35 }, Hard: { Low: 25, Medium: 40, High: 50 } })[difficulty]?.[importance] || 10;
+  return ({ Easy: { Low: 2, Medium: 3, High: 4 }, Medium: { Low: 4, Medium: 6, High: 8 }, Hard: { Low: 6, Medium: 8, High: 10 } })[difficulty]?.[importance] || 6;
 }
 function formatDate(value) {
   if (!value) return "";
-  return new Date(`${value}T12:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  return formatCalendarDate(value);
 }
 
-function App() {
-  const [state, setState] = useState(loadState);
+function formatGoalProgress(value) {
+  return `${Number(value.toFixed(1))}%`;
+}
+
+function habitHistoryForDate(habit, date) {
+  return habit.history?.find(entry => entry.date === date)?.completed ? 1 : 0;
+}
+
+function updateHabitHistory(history, date, completed) {
+  const next = history?.some(entry => entry.date === date)
+    ? history.map(entry => entry.date === date ? { ...entry, completed } : entry)
+    : [...(history || []), { date, completed }];
+  return next.sort((a, b) => a.date.localeCompare(b.date));
+}
+
+function getHabitMetrics(habit, currentDate) {
+  const historyByDate = new Map((habit.history || []).map(entry => [entry.date, entry.completed]));
+  const elapsedDays = Math.max(1, Math.round((new Date(`${currentDate}T12:00:00Z`) - new Date(`${habit.startDate}T12:00:00Z`)) / 86400000) + 1);
+  const completedDays = (habit.history || []).filter(entry => entry.date >= habit.startDate && entry.date <= currentDate && entry.completed).length;
+  let streak = 0;
+  for (let offset = 0; offset < elapsedDays; offset += 1) {
+    if (!historyByDate.get(shiftCalendarDate(currentDate, -offset))) break;
+    streak += 1;
+  }
+  return {
+    streak,
+    consistency: Math.round(completedDays / elapsedDays * 100)
+  };
+}
+
+function getHabitBonus(habit, streak) {
+  if (!habit) return 0;
+  const bonuses = habit.milestoneBonuses || {};
+  if (streak >= 90) return Number(bonuses[90] || 0);
+  if (streak >= 50) return Number(bonuses[50] || 0);
+  if (streak >= 21) return Number(bonuses[21] || 0);
+  return 0;
+}
+
+function getTaskAwardPoints(task, state, date = effectiveToday(state.settings)) {
+  if (!task.habitId) return task.points;
+  const habit = state.habits.find(item => item.id === task.habitId);
+  if (!habit) return task.points;
+  const history = habitHistoryForDate(habit, date)
+    ? habit.history
+    : updateHabitHistory(habit.history, date, 1);
+  return Number(task.points) + getHabitBonus(habit, getHabitMetrics({ ...habit, history }, date).streak);
+}
+
+function effectiveToday(settings) {
+  return settings.showTestDate && settings.testDate
+    ? settings.testDate
+    : todayKey(settings.timezone);
+}
+
+function App({ initialState, onPersist, account, syncState, onSignOut }) {
+  const [state, setState] = useState(() => initialState || loadState());
   const [section, setSection] = useState("Dashboard");
   const [noticeOpen, setNoticeOpen] = useState(false);
   const [modal, setModal] = useState(null);
   const [toast, setToast] = useState("");
 
-  useEffect(() => localStorage.setItem("rhythm-state", JSON.stringify(state)), [state]);
+  useEffect(() => {
+    localStorage.setItem("rhythm-state", JSON.stringify(state));
+    if (onPersist) {
+      const timeout = setTimeout(() => onPersist(state), 600);
+      return () => clearTimeout(timeout);
+    }
+  }, [state, onPersist]);
   useEffect(() => { if (toast) { const id = setTimeout(() => setToast(""), 2600); return () => clearTimeout(id); } }, [toast]);
 
   const unread = state.notifications.filter(n => !n.read && !n.dismissed).length;
-  const completedToday = state.tasks.filter(t => t.completions > 0).length;
-  const pointsToday = state.tasks.filter(t => t.completions > 0).reduce((sum, t) => sum + t.points * t.completions, 0);
+  const currentDate = effectiveToday(state.settings);
+  const pointsToday = state.ledger.filter(l => (l.occurrenceDate || l.date) === currentDate).reduce((sum, l) => sum + l.amount, 0);
   const allPoints = state.ledger.reduce((sum, l) => sum + l.amount, 0);
 
   const notify = (message) => setToast(message);
-  const openModal = (kind) => setModal({ kind });
+  const openModal = (kind, record = null) => setModal({ kind, record });
   const closeModal = () => setModal(null);
 
   const updateTaskCompletion = (id) => {
-    setState(s => ({
-      ...s,
-      tasks: s.tasks.map(t => t.id === id && t.completions < t.maxRepetitions
-        ? { ...t, completions: t.completions + 1 }
-        : t),
-      ledger: (() => {
-        const task = s.tasks.find(t => t.id === id);
-        if (!task || task.completions >= task.maxRepetitions) return s.ledger;
-        return [{ id: `l-${Date.now()}`, type: "task", amount: task.points, title: task.title, date: todayKey() }, ...s.ledger];
-      })()
-    }));
+    const task = state.tasks.find(t => t.id === id);
+    if (!task || task.completions >= task.maxRepetitions) return;
+    setState(s => {
+      const currentTask = s.tasks.find(t => t.id === id);
+      if (!currentTask || currentTask.completions >= currentTask.maxRepetitions) return s;
+      const transactionId = createId("task");
+      const completionId = createId("completion");
+      const completionIds = Array.from(
+        { length: currentTask.completions },
+        (_, index) => currentTask.completionIds?.[index] || null
+      );
+      const occurrenceDate = effectiveToday(s.settings);
+      const linkedGoal = s.goals.find(goal => goal.id === currentTask.goalId);
+      const contributionHours = Number(currentTask.goalContributionHours || 0);
+      const goalContribution = linkedGoal && contributionHours > 0 ? {
+        id: createId("goal-progress"),
+        goalId: linkedGoal.id,
+        taskId: currentTask.id,
+        completionId,
+        amount: contributionHours,
+        occurrenceDate,
+        createdAt: utcTimestamp(),
+        timeZone: s.settings.timezone
+      } : null;
+      const linkedHabit = s.habits.find(habit => habit.id === currentTask.habitId);
+      const existingHabitOccurrence = (s.habitOccurrences || []).find(entry =>
+        !entry.reversesOccurrenceId &&
+        entry.habitId === currentTask.habitId &&
+        entry.date === occurrenceDate &&
+        !(s.habitOccurrences || []).some(adjustment => adjustment.reversesOccurrenceId === entry.id)
+      );
+      const habitOccurrence = linkedHabit && !existingHabitOccurrence ? {
+        id: createId("habit-occurrence"),
+        habitId: linkedHabit.id,
+        taskId: currentTask.id,
+        completionId,
+        previousHistoryValue: habitHistoryForDate(linkedHabit, occurrenceDate),
+        previousHistoryExists: linkedHabit.history?.some(entry => entry.date === occurrenceDate) || false,
+        previousStreak: linkedHabit.streak,
+        previousConsistency: linkedHabit.consistency,
+        date: occurrenceDate,
+        createdAt: utcTimestamp(),
+        timeZone: s.settings.timezone
+      } : null;
+      const nextHabitHistory = linkedHabit && habitOccurrence
+        ? updateHabitHistory(linkedHabit.history, occurrenceDate, 1)
+        : linkedHabit?.history;
+      const projectedHabitStreak = linkedHabit ? getHabitMetrics({ ...linkedHabit, history: nextHabitHistory }, occurrenceDate).streak : 0;
+      const awardedPoints = currentTask.points + (linkedHabit ? getHabitBonus(linkedHabit, projectedHabitStreak) : 0);
+      return {
+        ...s,
+        tasks: s.tasks.map(t => t.id === id ? { ...t, completions: t.completions + 1, completionIds: [...completionIds, completionId] } : t),
+        ledger: [{ id: transactionId, taskId: currentTask.id, category: currentTask.category, completionId, completionIndex: currentTask.completions, type: "task", amount: awardedPoints, basePoints: currentTask.points, habitBonus: awardedPoints - currentTask.points, title: currentTask.title, date: occurrenceDate, occurrenceDate, createdAt: utcTimestamp(), timeZone: s.settings.timezone }, ...s.ledger],
+        goalProgress: goalContribution ? [goalContribution, ...(s.goalProgress || [])] : (s.goalProgress || []),
+        habitOccurrences: habitOccurrence ? [habitOccurrence, ...(s.habitOccurrences || [])] : (s.habitOccurrences || []),
+        habits: habitOccurrence ? s.habits.map(habit => habit.id === linkedHabit.id ? {
+          ...habit,
+          history: nextHabitHistory,
+        } : habit) : s.habits,
+        goals: goalContribution ? s.goals.map(goal => {
+          if (goal.id !== linkedGoal.id) return goal;
+          const current = Number((goal.current + contributionHours).toFixed(2));
+          const completed = current >= goal.target;
+          return {
+            ...goal,
+            current,
+            progress: Math.min(100, (current / goal.target) * 100),
+            completedAt: completed ? goal.completedAt || utcTimestamp() : goal.completedAt,
+            completedDate: completed ? goal.completedDate || occurrenceDate : goal.completedDate
+          };
+        }) : s.goals
+      };
+    });
     notify("Completion recorded");
+  };
+
+  const undoTaskCompletion = (id, repetition) => {
+    const task = state.tasks.find(t => t.id === id);
+    const completionId = task?.completionIds?.[repetition];
+    const award = task && state.ledger.find(entry =>
+      entry.amount > 0 &&
+      entry.type === "task" &&
+      (entry.occurrenceDate || entry.date) === currentDate &&
+      (entry.taskId ? entry.taskId === task.id : entry.title === task.title) &&
+      (completionId ? entry.completionId === completionId : entry.completionIndex === undefined || entry.completionIndex === repetition) &&
+      !state.ledger.some(adjustment => adjustment.reversesTransactionId === entry.id)
+    );
+    if (!task || !award || task.completions <= 0) {
+      notify("This completion cannot be corrected because its point record is unavailable");
+      return;
+    }
+
+    setState(s => {
+      const currentTask = s.tasks.find(t => t.id === id);
+      const currentCompletionId = currentTask?.completionIds?.[repetition];
+      const transaction = s.ledger.find(entry =>
+        entry.amount > 0 &&
+        entry.type === "task" &&
+        (entry.occurrenceDate || entry.date) === currentDate &&
+        (entry.taskId ? entry.taskId === currentTask?.id : entry.title === currentTask?.title) &&
+        (currentCompletionId ? entry.completionId === currentCompletionId : entry.completionIndex === undefined || entry.completionIndex === repetition) &&
+        !s.ledger.some(adjustment => adjustment.reversesTransactionId === entry.id)
+      );
+      if (!currentTask || currentTask.completions <= 0 || !transaction) return s;
+      const contribution = (s.goalProgress || []).find(entry =>
+        entry.amount > 0 &&
+        entry.completionId === currentCompletionId &&
+        !(s.goalProgress || []).some(adjustment => adjustment.reversesTransactionId === entry.id)
+      );
+      const habitOccurrence = (s.habitOccurrences || []).find(entry =>
+        !entry.reversesOccurrenceId &&
+        entry.completionId === currentCompletionId &&
+        entry.taskId === currentTask.id &&
+        !(s.habitOccurrences || []).some(adjustment => adjustment.reversesOccurrenceId === entry.id)
+      );
+      const replacementHabitAward = habitOccurrence && s.ledger.find(entry => {
+        const linkedTask = s.tasks.find(task => task.id === entry.taskId);
+        return entry.type === "task" &&
+          entry.amount > 0 &&
+          entry.completionId !== currentCompletionId &&
+          linkedTask?.habitId === habitOccurrence.habitId &&
+          linkedTask?.completionIds?.includes(entry.completionId) &&
+          (entry.occurrenceDate || entry.date) === habitOccurrence.date &&
+          !s.ledger.some(adjustment => adjustment.reversesTransactionId === entry.id);
+      });
+
+      return {
+        ...s,
+        tasks: s.tasks.map(t => t.id === id ? {
+          ...t,
+          completions: t.completions - 1,
+          completionIds: (t.completionIds || []).filter((_, index) => index !== repetition)
+        } : t),
+        ledger: [{
+          id: createId("correction"),
+          taskId: currentTask.id,
+          category: transaction.category,
+          completionId: currentCompletionId,
+          type: "task_adjustment",
+          reversesTransactionId: transaction.id,
+          amount: -transaction.amount,
+          title: `Completion correction: ${transaction.title}`,
+          date: effectiveToday(s.settings),
+          occurrenceDate: effectiveToday(s.settings),
+          createdAt: utcTimestamp(),
+          timeZone: s.settings.timezone
+        }, ...s.ledger],
+        goalProgress: contribution ? [{
+          id: createId("goal-correction"),
+          goalId: contribution.goalId,
+          taskId: contribution.taskId,
+          completionId: contribution.completionId,
+          amount: -contribution.amount,
+          reason: "completion_undone",
+          reversesTransactionId: contribution.id,
+          occurrenceDate: contribution.occurrenceDate,
+          createdAt: utcTimestamp(),
+          timeZone: s.settings.timezone
+        }, ...(s.goalProgress || [])] : (s.goalProgress || []),
+        habitOccurrences: habitOccurrence
+          ? replacementHabitAward
+            ? (s.habitOccurrences || []).map(entry => entry.id === habitOccurrence.id ? {
+              ...entry,
+              taskId: replacementHabitAward.taskId,
+              completionId: replacementHabitAward.completionId
+            } : entry)
+            : [{
+              id: createId("habit-correction"),
+              habitId: habitOccurrence.habitId,
+              taskId: habitOccurrence.taskId,
+              completionId: habitOccurrence.completionId,
+              type: "habit_adjustment",
+              reason: "completion_undone",
+              previousHistoryValue: habitOccurrence.previousHistoryValue,
+              previousHistoryExists: habitOccurrence.previousHistoryExists,
+              previousStreak: habitOccurrence.previousStreak,
+              previousConsistency: habitOccurrence.previousConsistency,
+              reversesOccurrenceId: habitOccurrence.id,
+              date: habitOccurrence.date,
+              createdAt: utcTimestamp(),
+              timeZone: s.settings.timezone
+            }, ...(s.habitOccurrences || [])]
+          : (s.habitOccurrences || []),
+        habits: habitOccurrence && !replacementHabitAward ? s.habits.map(habit => {
+          if (habit.id !== habitOccurrence.habitId) return habit;
+          const history = habitOccurrence.previousHistoryExists
+            ? updateHabitHistory(habit.history, habitOccurrence.date, habitOccurrence.previousHistoryValue ?? 0)
+            : habit.history.filter(entry => entry.date !== habitOccurrence.date);
+          return {
+            ...habit,
+            streak: habitOccurrence.previousStreak ?? Math.max(0, habit.streak - 1),
+            history,
+            consistency: habitOccurrence.previousConsistency ?? Math.round((history.filter(Boolean).length / Math.max(1, history.length)) * 100)
+          };
+        }) : s.habits,
+        goals: contribution ? s.goals.map(goal => {
+          if (goal.id !== contribution.goalId) return goal;
+          const current = Number(Math.max(0, goal.current - contribution.amount).toFixed(2));
+          return {
+            ...goal,
+            current,
+            progress: Math.max(0, (current / goal.target) * 100),
+            completedAt: current >= goal.target ? goal.completedAt : null,
+            completedDate: current >= goal.target ? goal.completedDate : null
+          };
+        }) : s.goals
+      };
+    });
+    notify("Completion undone and points corrected");
   };
 
   const navigate = (name) => { setSection(name); setNoticeOpen(false); };
@@ -231,40 +711,40 @@ function App() {
       <aside className="sidebar">
         <button className="brand" onClick={() => navigate("Dashboard")}><span className="brand-mark">R</span><span>Rhythm</span></button>
         <nav>
-          {["Dashboard","Tasks","Habits","Goals","Journey","Analytics","Notifications","Settings"].map(name => (
-            <button key={name} className={section === name ? "nav-item active" : "nav-item"} onClick={() => navigate(name)}>
-              <span className="nav-icon">{icons[name.toLowerCase()]}</span><span>{name === "Journey" ? "Discipline Journey" : name}</span>
+          {["Dashboard","Tasks","Habits","Goals","Analytics","Notifications","Settings"].map(name => (
+            <button key={name} aria-label={name} className={section === name ? "nav-item active" : "nav-item"} onClick={() => navigate(name)}>
+              <span className="nav-icon"><NavigationIcon name={name.toLowerCase()} /></span><span>{name}</span>
               {name === "Notifications" && unread > 0 && <b className="nav-badge">{unread}</b>}
             </button>
           ))}
         </nav>
         <div className="profile">
-          <div className="avatar">MC</div><div><strong>Mayank C.</strong><small>Personal workspace</small></div>
+          <div className="avatar">{account?.email?.slice(0, 2).toUpperCase() || "MC"}</div><div><strong>{account?.displayName || account?.email || "Mayank C."}</strong><small>{syncState || "Personal workspace"}</small>{account && <button className="sign-out-button" onClick={onSignOut}>Sign out</button>}</div>
         </div>
       </aside>
 
       <main>
         <header className="topbar">
           <button className="mobile-brand" onClick={() => navigate("Dashboard")}>R</button>
-          <div><p className="eyebrow">Sunday, December 13</p><h1>{section}</h1></div>
+          <div><p className="eyebrow">{formatCalendarDate(currentDate, { weekday: "long", month: "long", day: "numeric" })}</p><h1>{section}</h1></div>
           <div className="top-actions">
+            {state.settings.showTestDate && <label className="test-date-control">Test date<input type="date" value={state.settings.testDate || currentDate} onChange={event => setState(current => ({ ...current, settings: { ...current.settings, testDate: event.target.value } }))} /></label>}
+            <div className="header-points" aria-label={`All-time points: ${allPoints}`}><CoinIcon /><span><small>All-time points</small><strong>{allPoints}</strong></span></div>
             <button className="icon-button" aria-label="Notifications" onClick={() => setNoticeOpen(!noticeOpen)}>♢{unread > 0 && <span>{unread}</span>}</button>
-            <button className="add-button" onClick={() => openModal(section === "Tasks" ? "task" : section === "Habits" ? "habit" : section === "Goals" ? "goal" : section === "Journey" ? "journey" : "task")}>+ <span>Add new</span></button>
           </div>
           {noticeOpen && <NotificationPanel state={state} setState={setState} navigate={navigate} close={() => setNoticeOpen(false)} />}
         </header>
 
-        {section === "Dashboard" && <Dashboard state={state} allPoints={allPoints} pointsToday={pointsToday} completedToday={completedToday} onComplete={updateTaskCompletion} navigate={navigate} openModal={openModal} />}
-        {section === "Tasks" && <TasksPage state={state} setState={setState} onComplete={updateTaskCompletion} openModal={openModal} />}
-        {section === "Habits" && <HabitsPage state={state} openModal={openModal} notify={notify} />}
-        {section === "Goals" && <GoalsPage state={state} openModal={openModal} setState={setState} notify={notify} />}
-        {section === "Journey" && <JourneyPage state={state} openModal={openModal} />}
-        {section === "Analytics" && <AnalyticsPage state={state} allPoints={allPoints} />}
+        {section === "Dashboard" && <Dashboard state={state} pointsToday={pointsToday} onComplete={updateTaskCompletion} onUndo={undoTaskCompletion} navigate={navigate} openModal={openModal} />}
+        {section === "Tasks" && <TasksPage state={state} setState={setState} onComplete={updateTaskCompletion} onUndo={undoTaskCompletion} openModal={openModal} notify={notify} />}
+        {section === "Habits" && <HabitsPage state={state} setState={setState} openModal={openModal} />}
+        {section === "Goals" && <GoalsPage state={state} openModal={openModal} />}
+        {section === "Analytics" && <AnalyticsPage state={state} />}
         {section === "Notifications" && <NotificationsPage state={state} setState={setState} navigate={navigate} />}
         {section === "Settings" && <SettingsPage state={state} setState={setState} notify={notify} />}
       </main>
 
-      {modal && <Modal kind={modal.kind} state={state} setState={setState} close={closeModal} notify={notify} />}
+      {modal && <Modal kind={modal.kind} record={modal.record} state={state} setState={setState} close={closeModal} notify={notify} />}
       {toast && <div className="toast">✓ {toast}</div>}
     </div>
   );
@@ -287,20 +767,79 @@ function JourneyPage({ state, openModal }) {
   );
 }
 
-function AnalyticsPage({ state, allPoints }) {
+function AnalyticsPage({ state }) {
   const [range, setRange] = useState("This month");
+  const [customStart, setCustomStart] = useState(shiftDate(-29, state.settings.timezone));
+  const [customEnd, setCustomEnd] = useState(effectiveToday(state.settings));
+  const today = effectiveToday(state.settings);
+  const rangeDates = {
+    Today: [today, today],
+    "This week": [shiftDate(-(new Date(`${today}T12:00:00Z`).getUTCDay() || 7) + 1, state.settings.timezone), today],
+    "This month": [`${today.slice(0, 8)}01`, today],
+    "Last 3 months": [shiftDate(-89, state.settings.timezone), today],
+    "Last 6 months": [shiftDate(-179, state.settings.timezone), today],
+    "Last 12 months": [shiftDate(-364, state.settings.timezone), today],
+    Custom: [customStart, customEnd]
+  };
+  const [startDate, endDate] = rangeDates[range];
+  const validRange = startDate && endDate && startDate <= endDate;
+  const inRange = entry => {
+    const date = entry.occurrenceDate || entry.date;
+    return validRange && date >= startDate && date <= endDate;
+  };
+  const transactions = state.ledger.filter(inRange);
+  const pointsEarned = transactions.reduce((sum, entry) => sum + entry.amount, 0);
+  const activeAwards = transactions.filter(entry =>
+    entry.type === "task" &&
+    entry.amount > 0 &&
+    !state.ledger.some(adjustment => adjustment.reversesTransactionId === entry.id)
+  );
+  const taskIds = state.tasks.reduce((ids, task) => ({ ...ids, [task.id]: task }), {});
+  const completedCount = activeAwards.length;
+  const dailyExpected = state.tasks.reduce((sum, task) => sum + task.maxRepetitions, 0);
+  const elapsedDays = validRange
+    ? Math.max(1, Math.round((new Date(`${endDate}T12:00:00Z`) - new Date(`${startDate}T12:00:00Z`)) / 86400000) + 1)
+    : 1;
+  const completionRate = dailyExpected > 0 ? Math.min(100, (completedCount / (dailyExpected * elapsedDays)) * 100) : 0;
+  const dailyTotals = [];
+  const chartDays = Math.min(elapsedDays, 31);
+  const chartStep = Math.max(1, Math.ceil(elapsedDays / chartDays));
+  for (let offset = 0; offset < elapsedDays; offset += chartStep) {
+    const date = shiftCalendarDate(startDate, offset);
+    const bucketEnd = shiftCalendarDate(date, Math.min(chartStep - 1, elapsedDays - 1 - offset));
+    const amount = transactions.filter(entry => {
+      const entryDate = entry.occurrenceDate || entry.date;
+      return entryDate >= date && entryDate <= bucketEnd;
+    }).reduce((sum, entry) => sum + entry.amount, 0);
+    dailyTotals.push({ date, endDate: bucketEnd, amount });
+  }
+  const maxDaily = Math.max(1, ...dailyTotals.map(day => day.amount));
+  const transactionById = state.ledger.reduce((entries, entry) => ({ ...entries, [entry.id]: entry }), {});
+  const categories = ["Health", "Learning", "Career", "Personal", "Finance"].map(category => ({
+    category,
+    amount: transactions.filter(entry =>
+      (entry.category || transactionById[entry.reversesTransactionId]?.category || taskIds[entry.taskId]?.category) === category
+    ).reduce((sum, entry) => sum + entry.amount, 0)
+  }));
+  const maxCategory = Math.max(1, ...categories.map(item => item.amount));
+  const milestonePoints = transactions.filter(entry => entry.type === "milestone" && entry.amount > 0).reduce((sum, entry) => sum + entry.amount, 0);
+  const target = range === "Today"
+    ? state.settings.dailyTarget
+    : range === "This week"
+      ? state.settings.weeklyTarget
+      : state.settings.monthlyTarget * (range === "This month" ? 1 : Math.max(elapsedDays / 30, 1 / 30));
   return (
     <div className="content">
-      <div className="page-toolbar"><div className="filter-tabs">{["Today","This week","This month","Last 3 months","Custom"].map(r => <button key={r} className={range === r ? "active" : ""} onClick={() => setRange(r)}>{r}</button>)}</div></div>
+      <div className="page-toolbar analytics-toolbar"><div className="filter-tabs">{["Today","This week","This month","Last 3 months","Last 6 months","Last 12 months","Custom"].map(r => <button key={r} className={range === r ? "active" : ""} onClick={() => setRange(r)}>{r}</button>)}</div>{range === "Custom" && <div className="custom-date-range"><label>From<input type="date" value={customStart} max={customEnd} onChange={event => setCustomStart(event.target.value)} /></label><label>To<input type="date" value={customEnd} min={customStart} max={today} onChange={event => setCustomEnd(event.target.value)} /></label></div>}</div>
       <div className="metric-grid">
-        <MetricCard label="Points earned" value={allPoints} detail="Selected range" accent="sage" />
-        <MetricCard label="Completion rate" value="84%" detail="+6% vs previous" accent="blue" />
-        <MetricCard label="Missed occurrences" value="5" detail="Within grace period: 2" accent="gold" />
-        <MetricCard label="Target achieved" value="3/4" detail="Weekly and monthly" accent="coral" />
+        <MetricCard label="Points earned" value={pointsEarned} detail={`${formatDate(startDate)} – ${formatDate(endDate)}`} accent="sage" />
+        <MetricCard label="Completion rate" value={formatGoalProgress(completionRate)} detail={`${completedCount} completed occurrences`} accent="blue" />
+        <MetricCard label="Task points" value={pointsEarned - milestonePoints} detail="Net task points" accent="gold" />
+        <MetricCard label="Target achieved" value={`${Math.round(target ? Math.min(100, pointsEarned / target * 100) : 0)}%`} detail={`${Math.round(target)} point target`} accent="coral" />
       </div>
       <div className="dashboard-grid">
-        <section className="panel chart-panel wide"><PanelHeader title="Daily performance" action={range} /><div className="line-chart"><svg viewBox="0 0 700 220" role="img"><path d="M20 170 C100 150,120 90,190 120 S290 180,350 110 S470 50,530 90 S640 60,680 35" fill="none" stroke="#668b78" strokeWidth="5" /><path d="M20 170 C100 150,120 90,190 120 S290 180,350 110 S470 50,530 90 S640 60,680 35 L680 200 L20 200 Z" fill="#668b78" opacity=".08" /></svg></div></section>
-        <section className="panel"><PanelHeader title="Points by category" /><div className="category-bars">{["Health","Learning","Career","Personal","Finance"].map((c,i) => <div key={c}><span>{c}</span><div><i style={{ width: `${[92,76,68,54,35][i]}%` }} /></div><b>{[320,260,220,180,120][i]}</b></div>)}</div></section>
+        <section className="panel chart-panel wide"><PanelHeader title="Points performance" action={range} /><div className="analytics-bar-chart">{dailyTotals.map(day => <div key={day.date} title={`${formatDate(day.date)}${day.endDate !== day.date ? ` – ${formatDate(day.endDate)}` : ""}: ${day.amount} points`}><i style={{ height: `${Math.max(2, day.amount / maxDaily * 100)}%` }} /><span>{dailyTotals.length <= 10 ? formatDate(day.date) : ""}</span></div>)}</div></section>
+        <section className="panel"><PanelHeader title="Points by category" /><div className="category-bars">{categories.map(item => <div key={item.category}><span>{item.category}</span><div><i style={{ width: `${item.amount / maxCategory * 100}%` }} /></div><b>{item.amount}</b></div>)}</div></section>
       </div>
     </div>
   );
@@ -341,15 +880,20 @@ function SettingsPage({ state, setState, notify }) {
   const hardReset = () => {
     if (resetText !== "RESET") return;
     localStorage.removeItem("rhythm-state");
-    setState({ ...seed, tasks: [], habits: [], goals: [], journeys: [], notifications: [], ledger: [] });
+    setState(createNewUserState());
     setResetStep(0); setResetText(""); notify("Application data reset");
+  };
+  const restoreDemo = () => {
+    setState(createDemoSeedState(state.settings.timezone));
+    notify("Demo data restored");
   };
   return (
     <div className="content settings-grid">
-      <section className="panel settings-card"><h2>Preferences</h2><label>Timezone<select value={settings.timezone} onChange={e => update("timezone", e.target.value)}><option>Asia/Kolkata</option><option>UTC</option><option>America/New_York</option><option>Europe/London</option></select></label><label>Grace period (hours)<input type="number" min="1" max="168" value={settings.graceHours} onChange={e => update("graceHours", Number(e.target.value))} /></label><label>Daily notification time<input type="time" value={settings.dailyTime} onChange={e => update("dailyTime", e.target.value)} /></label></section>
+      <section className="panel settings-card"><h2>Preferences</h2><label>Timezone<select value={settings.timezone} onChange={e => update("timezone", e.target.value)}><option>Asia/Kolkata</option><option>UTC</option><option>America/New_York</option><option>Europe/London</option></select></label><label>Grace period (hours)<input type="number" min="1" max="168" value={settings.graceHours} onChange={e => update("graceHours", Number(e.target.value))} /></label><label>Daily notification time<input type="time" value={settings.dailyTime} onChange={e => update("dailyTime", e.target.value)} /></label><label className="toggle-row"><span>Show test date override</span><input type="checkbox" checked={settings.showTestDate} onChange={e => setState(current => ({ ...current, settings: { ...current.settings, showTestDate: e.target.checked, testDate: e.target.checked ? current.settings.testDate || todayKey(current.settings.timezone) : null } }))} /></label>{settings.showTestDate && <p className="form-hint">Testing only. New task completions and analytics use this date until disabled.</p>}</section>
       <section className="panel settings-card"><h2>Point targets</h2><label>Daily target<input type="number" value={settings.dailyTarget} onChange={e => update("dailyTarget", Number(e.target.value))} /></label><label>Weekly target<input type="number" value={settings.weeklyTarget} onChange={e => update("weeklyTarget", Number(e.target.value))} /></label><label>Monthly target<input type="number" value={settings.monthlyTarget} onChange={e => update("monthlyTarget", Number(e.target.value))} /></label></section>
       <section className="panel settings-card"><h2>Notification types</h2>{["Daily pending tasks","Weekly progress","Monthly progress","Milestone achieved","Streak at risk","Points target reminder"].map(name => <label className="toggle-row" key={name}><span>{name}</span><input type="checkbox" defaultChecked /></label>)}</section>
-      <section className="panel settings-card danger-card"><h2>Data management</h2><p>Reset all application data while keeping your login identity.</p>{resetStep === 0 ? <button className="danger-button" onClick={() => setResetStep(1)}>Reset application data</button> : resetStep === 1 ? <div className="reset-confirm"><p>Type <strong>RESET</strong> to continue.</p><input value={resetText} onChange={e => setResetText(e.target.value)} /><button disabled={resetText !== "RESET"} onClick={() => setResetStep(2)}>Continue</button></div> : <div className="reset-confirm"><p>This permanently removes tasks, habits, goals, history and notifications.</p><button className="danger-button" onClick={hardReset}>Final confirmation: reset</button><button onClick={() => setResetStep(0)}>Cancel</button></div>}</section>
+      <section className="panel settings-card"><h2>Habit visibility</h2><p>Hidden habits keep their history and task links. Turn them back on here whenever needed.</p>{state.habits.length ? state.habits.map(habit => <label className="toggle-row" key={habit.id}><span>{habit.title}</span><input type="checkbox" checked={!(settings.hiddenHabitIds || []).includes(habit.id)} onChange={event => setState(current => ({ ...current, settings: { ...current.settings, hiddenHabitIds: event.target.checked ? (current.settings.hiddenHabitIds || []).filter(id => id !== habit.id) : [...new Set([...(current.settings.hiddenHabitIds || []), habit.id])] } }))} /></label>) : <p>No habits created yet.</p>}</section>
+      <section className="panel settings-card danger-card"><h2>Data management</h2><p>Restore the sample workspace or reset all application data while keeping your login identity.</p><button className="secondary-button data-action" onClick={restoreDemo}>Restore demo data</button>{resetStep === 0 ? <button className="danger-button" onClick={() => setResetStep(1)}>Reset application data</button> : resetStep === 1 ? <div className="reset-confirm"><p>Type <strong>RESET</strong> to continue.</p><input value={resetText} onChange={e => setResetText(e.target.value)} /><button disabled={resetText !== "RESET"} onClick={() => setResetStep(2)}>Continue</button></div> : <div className="reset-confirm"><p>This permanently removes tasks, habits, goals, history and notifications.</p><button className="danger-button" onClick={hardReset}>Final confirmation: reset</button><button onClick={() => setResetStep(0)}>Cancel</button></div>}</section>
     </div>
   );
 }
@@ -358,42 +902,223 @@ function EmptyState({ title, text }) {
   return <div className="empty-state"><span>○</span><h3>{title}</h3><p>{text}</p></div>;
 }
 
-function Modal({ kind, state, setState, close, notify }) {
-  const [form, setForm] = useState({ title: "", description: "", category: "Personal", importance: "Medium", difficulty: "Medium", recurrence: "Daily", repeatable: false, maxRepetitions: 1, dueDate: todayKey(), targetDate: shiftDate(30), duration: 21 });
+function Modal({ kind, record, state, setState, close, notify }) {
+  const [form, setForm] = useState(() => ({
+    ...createDefaultForm(state.settings.timezone),
+    dueDate: effectiveToday(state.settings),
+    targetDate: effectiveToday(state.settings),
+    ...(kind === "goal" && record ? {
+      title: record.title,
+      description: record.description || "",
+      category: record.category,
+      importance: record.importance || "Medium",
+      goalHours: record.targetHours || record.target,
+      targetDate: record.targetDate
+    } : {})
+  }));
   const set = (key, value) => setForm(s => ({ ...s, [key]: value }));
   const suggested = pointMatrix(form.importance, form.difficulty);
+  const taskPoints = form.points === null ? suggested : Number(form.points);
   const submit = e => {
     e.preventDefault();
     if (!form.title.trim()) return;
+    if (kind === "task" && (!Number.isInteger(taskPoints) || taskPoints < 1)) return;
+    if (kind === "goal" && (!Number.isFinite(Number(form.goalHours)) || Number(form.goalHours) <= 0)) return;
+    if (kind === "task" && form.goalId && (!Number.isFinite(Number(form.goalContributionHours)) || Number(form.goalContributionHours) <= 0)) return;
+    if (kind === "habit" && [form.habitBonus21, form.habitBonus50, form.habitBonus90].some(value => !Number.isFinite(Number(value)) || Number(value) < 0)) return;
     const id = `${kind}-${Date.now()}`;
-    if (kind === "task") setState(s => ({ ...s, tasks: [...s.tasks, { id, title: form.title, description: form.description, category: form.category, importance: form.importance, difficulty: form.difficulty, dueDate: form.dueDate, recurrence: form.recurrence, repeatable: form.repeatable, maxRepetitions: form.repeatable ? Number(form.maxRepetitions) : 1, points: suggested, completions: 0 }] }));
-    if (kind === "habit") setState(s => ({ ...s, habits: [...s.habits, { id, title: form.title, category: form.category, streak: 0, consistency: 0, color: "#72a789", history: [] }] }));
-    if (kind === "goal") setState(s => ({ ...s, goals: [...s.goals, { id, title: form.title, category: form.category, targetDate: form.targetDate, progress: 0, current: 0, target: 100, unit: "%" }] }));
-    if (kind === "journey") setState(s => ({ ...s, journeys: [{ id, title: form.title, duration: Number(form.duration), startDate: todayKey(), streak: 0, consistency: 0, milestones: [Number(form.duration)] }, ...s.journeys] }));
-    notify(`${kind[0].toUpperCase() + kind.slice(1)} created`);
+    if (kind === "task") setState(s => ({ ...s, tasks: [...s.tasks, { id, title: form.title, description: form.description, category: form.category, importance: form.importance, difficulty: form.difficulty, dueDate: form.dueDate, recurrence: form.recurrence, repeatable: form.repeatable, maxRepetitions: form.repeatable ? Number(form.maxRepetitions) : 1, points: taskPoints, habitId: form.habitId || null, goalId: form.goalId || null, goalContributionHours: form.goalId ? Number(form.goalContributionHours) : 0, completions: 0, createdAt: utcTimestamp(), timeZone: s.settings.timezone }] }));
+    if (kind === "habit") setState(s => ({ ...s, habits: [...s.habits, { id, title: form.title, category: form.category, startDate: effectiveToday(s.settings), streak: 0, consistency: 0, color: "#72a789", history: [], milestoneBonuses: { 21: Number(form.habitBonus21), 50: Number(form.habitBonus50), 90: Number(form.habitBonus90) } }] }));
+    if (kind === "goal") setState(s => {
+      const targetHours = Number(form.goalHours);
+      const nextGoal = {
+        id: record?.id || id,
+        title: form.title,
+        description: form.description,
+        category: form.category,
+        importance: form.importance,
+        startDate: record?.startDate || effectiveToday(s.settings),
+        targetDate: form.targetDate,
+        progress: record ? Math.min(100, (record.current / targetHours) * 100) : 0,
+        current: record?.current || 0,
+        target: targetHours,
+        targetHours,
+        unit: "hours",
+        createdAt: record?.createdAt || utcTimestamp(),
+        updatedAt: utcTimestamp(),
+        timeZone: s.settings.timezone
+      };
+      if (nextGoal.current >= nextGoal.target) {
+        nextGoal.completedAt = record?.completedAt || utcTimestamp();
+        nextGoal.completedDate = record?.completedDate || effectiveToday(s.settings);
+        nextGoal.progress = 100;
+      } else {
+        nextGoal.completedAt = null;
+        nextGoal.completedDate = null;
+      }
+      return {
+        ...s,
+        goals: record
+          ? s.goals.map(goal => goal.id === record.id ? nextGoal : goal)
+          : [...s.goals, nextGoal]
+      };
+    });
+    if (kind === "journey") setState(s => ({ ...s, journeys: [{ id, title: form.title, duration: Number(form.duration), startDate: effectiveToday(s.settings), streak: 0, consistency: 0, milestones: [Number(form.duration)] }, ...s.journeys] }));
+    notify(`${kind[0].toUpperCase() + kind.slice(1)} ${kind === "goal" && record ? "updated" : "created"}`);
     close();
   };
-  const title = kind === "task" ? "Create task" : kind === "habit" ? "Create habit" : kind === "goal" ? "Create goal" : "Start discipline journey";
+  const title = kind === "task" ? "Create task" : kind === "habit" ? "Create habit" : kind === "goal" ? record ? "Edit goal" : "Create goal" : "Start discipline journey";
   return (
     <div className="modal-backdrop" onMouseDown={e => e.target === e.currentTarget && close()}>
       <form className="modal" onSubmit={submit}>
         <div className="modal-header"><h2>{title}</h2><button type="button" onClick={close}>×</button></div>
         <label>Name<input autoFocus required value={form.title} onChange={e => set("title", e.target.value)} placeholder={kind === "task" ? "e.g. Evening walk" : "Name"} /></label>
-        {kind !== "journey" && <label>Category<select value={form.category} onChange={e => set("category", e.target.value)}>{["Health","Career","Learning","Finance","Personal"].map(c => <option key={c}>{c}</option>)}</select></label>}
+        {kind !== "journey" && <label>Category<select value={form.category} onChange={e => set("category", e.target.value)}>{DEFAULT_CATEGORIES.map(c => <option key={c}>{c}</option>)}</select></label>}
+        {kind === "habit" && <div className="form-grid habit-bonus-fields"><label>21-day bonus<input type="number" min="0" step="1" value={form.habitBonus21} onChange={e => set("habitBonus21", e.target.value)} /></label><label>50-day bonus<input type="number" min="0" step="1" value={form.habitBonus50} onChange={e => set("habitBonus50", e.target.value)} /></label><label>90-day bonus<input type="number" min="0" step="1" value={form.habitBonus90} onChange={e => set("habitBonus90", e.target.value)} /></label><p className="form-hint">These bonus points are added to every linked task completion while that streak tier is active.</p></div>}
         {kind === "task" && <>
           <div className="form-grid"><label>Importance<select value={form.importance} onChange={e => set("importance", e.target.value)}>{["Low","Medium","High"].map(v => <option key={v}>{v}</option>)}</select></label><label>Difficulty<select value={form.difficulty} onChange={e => set("difficulty", e.target.value)}>{["Easy","Medium","Hard"].map(v => <option key={v}>{v}</option>)}</select></label></div>
           <div className="form-grid"><label>Due date<input type="date" value={form.dueDate} onChange={e => set("dueDate", e.target.value)} /></label><label>Recurrence<select value={form.recurrence} onChange={e => set("recurrence", e.target.value)}>{["One-time","Daily","Weekly","Monthly","Quarterly","Half-yearly","Yearly","Custom"].map(v => <option key={v}>{v}</option>)}</select></label></div>
           <label className="toggle-row"><span>Allow multiple completions</span><input type="checkbox" checked={form.repeatable} onChange={e => set("repeatable", e.target.checked)} /></label>
           {form.repeatable && <label>Maximum repetitions<input type="number" min="1" max="100" value={form.maxRepetitions} onChange={e => set("maxRepetitions", e.target.value)} /></label>}
-          <div className="point-preview"><span>Suggested points</span><strong>{suggested} pts</strong></div>
+          <label>Habit contribution (optional)<select value={form.habitId} onChange={e => set("habitId", e.target.value)}><option value="">No linked habit</option>{state.habits.map(habit => <option value={habit.id} key={habit.id}>{habit.title}</option>)}</select></label>
+          {form.habitId && <p className="form-hint">The first linked task completion each day marks this habit complete.</p>}
+          <label>Goal contribution (optional)<select value={form.goalId} onChange={e => set("goalId", e.target.value)}><option value="">No linked goal</option>{state.goals.map(goal => <option value={goal.id} key={goal.id}>{goal.title}</option>)}</select></label>
+          {form.goalId && <>
+            <label>Hours added per completion<input type="number" min="0.1" step="0.1" required value={form.goalContributionHours} onChange={e => set("goalContributionHours", e.target.value)} /></label>
+            <p className="form-hint">Every completion, including each repetition, contributes this number of hours.</p>
+          </>}
+          <div className="point-settings">
+            <div className="point-preview"><span>Suggested points</span><strong>{suggested} pts</strong></div>
+            <label>Points to award<input type="number" min="1" step="1" required value={form.points === null ? suggested : form.points} onChange={e => set("points", e.target.value)} /></label>
+            {form.points !== null && Number(form.points) !== suggested && <button type="button" className="use-suggested-button" onClick={() => set("points", null)}>Use suggested {suggested} pts</button>}
+          </div>
         </>}
-        {kind === "goal" && <label>Target date<input type="date" value={form.targetDate} onChange={e => set("targetDate", e.target.value)} /></label>}
+        {kind === "goal" && <>
+          <label>Description<input value={form.description} onChange={e => set("description", e.target.value)} placeholder="What outcome are you working toward?" /></label>
+          <label>Priority<select value={form.importance} onChange={e => set("importance", e.target.value)}>{["Low","Medium","High"].map(value => <option key={value}>{value}</option>)}</select></label>
+          <label>Estimated hours to complete<input type="number" min="0.1" max="100000" step="0.1" required value={form.goalHours} onChange={e => set("goalHours", e.target.value)} /></label>
+          <label>Target date<input type="date" required value={form.targetDate} onChange={e => set("targetDate", e.target.value)} /></label>
+          <p className="form-hint">Each linked task completion adds its configured number of hours, including repetitions.</p>
+        </>}
         {kind === "journey" && <label>Duration<select value={form.duration} onChange={e => set("duration", e.target.value)}>{[21,60,90].map(v => <option value={v} key={v}>{v} days</option>)}<option value="45">Custom · 45 days</option></select></label>}
-        <div className="modal-actions"><button type="button" className="secondary-button" onClick={close}>Cancel</button><button type="submit" className="primary-button">Create</button></div>
+        <div className="modal-actions"><button type="button" className="secondary-button" onClick={close}>Cancel</button><button type="submit" className="primary-button">{kind === "goal" && record ? "Save changes" : "Create"}</button></div>
       </form>
     </div>
   );
 }
 
-createRoot(document.getElementById("root")).render(<App />);
+function AuthScreen({ onSignIn, onCreateAccount }) {
+  const [mode, setMode] = useState("login");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const submit = async event => {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      if (mode === "login") await onSignIn(email, password);
+      else await onCreateAccount(email, password);
+    } catch (authError) {
+      setError(authError.message.replace("Firebase: ", ""));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <main className="auth-page">
+      <section className="auth-card">
+        <div className="auth-brand"><span className="brand-mark">R</span><strong>Rhythm</strong></div>
+        <h1>{mode === "login" ? "Welcome back" : "Create your account"}</h1>
+        <p>Your tasks, habits, goals, and point history sync to your private Firestore workspace.</p>
+        <div className="auth-tabs"><button className={mode === "login" ? "active" : ""} onClick={() => setMode("login")}>Sign in</button><button className={mode === "signup" ? "active" : ""} onClick={() => setMode("signup")}>Create account</button></div>
+        <form onSubmit={submit}>
+          <label>Email<input type="email" required autoComplete="email" value={email} onChange={event => setEmail(event.target.value)} /></label>
+          <label>Password<input type="password" required minLength="6" autoComplete={mode === "login" ? "current-password" : "new-password"} value={password} onChange={event => setPassword(event.target.value)} /></label>
+          {error && <p className="auth-error">{error}</p>}
+          <button className="primary-button auth-submit" disabled={busy}>{busy ? "Please wait…" : mode === "login" ? "Sign in" : "Create account"}</button>
+        </form>
+      </section>
+    </main>
+  );
+}
+
+function CloudSetup({ onStartFresh, onImportLocal }) {
+  return (
+    <main className="auth-page">
+      <section className="auth-card setup-card">
+        <h1>Set up your workspace</h1>
+        <p>Choose whether this account starts clean or imports the data currently saved in this browser.</p>
+        <button className="primary-button auth-submit" onClick={onStartFresh}>Start with an empty workspace</button>
+        <button className="secondary-button auth-submit" onClick={onImportLocal}>Import this browser’s local data</button>
+        <small>Import keeps a copy in localStorage until you confirm the cloud data is working.</small>
+      </section>
+    </main>
+  );
+}
+
+function AppRoot() {
+  const [user, setUser] = useState(undefined);
+  const [initialState, setInitialState] = useState(null);
+  const [needsSetup, setNeedsSetup] = useState(false);
+  const [cloudLoading, setCloudLoading] = useState(false);
+  const [loadError, setLoadError] = useState("");
+  const [syncState, setSyncState] = useState("Cloud connected");
+
+  useEffect(() => {
+    if (!firebaseConfigured) return;
+    return subscribeToUser(async authenticatedUser => {
+      setUser(authenticatedUser);
+      setInitialState(null);
+      setNeedsSetup(false);
+      setLoadError("");
+      if (!authenticatedUser) return;
+      setCloudLoading(true);
+      try {
+        const cloudState = await loadCloudState(authenticatedUser.uid);
+        if (cloudState) setInitialState(cloudState);
+        else setNeedsSetup(true);
+      } catch (error) {
+        setLoadError(`Unable to load your workspace: ${error.message}`);
+      } finally {
+        setCloudLoading(false);
+      }
+    });
+  }, []);
+
+  const persist = useCallback(async state => {
+    if (!user) return;
+    setSyncState("Saving…");
+    try {
+      await saveCloudState(user.uid, state);
+      setSyncState("Cloud connected");
+    } catch (error) {
+      setSyncState(`Cloud save failed: ${error.message}`);
+    }
+  }, [user]);
+
+  if (!firebaseConfigured) return <App />;
+  if (user === undefined) return <div className="app-loading">Connecting…</div>;
+  if (cloudLoading) return <div className="app-loading">Loading your cloud workspace…</div>;
+  if (loadError) return <div className="app-loading error">{loadError}<button className="secondary-button" onClick={() => window.location.reload()}>Retry</button></div>;
+  if (!user) return <AuthScreen onSignIn={loginWithEmail} onCreateAccount={createAccountWithEmail} />;
+  if (needsSetup || !initialState) {
+    const initialize = async state => {
+      setSyncState("Saving workspace…");
+      try {
+        await saveCloudState(user.uid, state);
+        setInitialState(state);
+        setNeedsSetup(false);
+        setSyncState("Cloud connected");
+      } catch (error) {
+        setLoadError(`Unable to initialize your workspace: ${error.message}`);
+      }
+    };
+    return <CloudSetup onStartFresh={() => initialize(createNewUserState())} onImportLocal={() => initialize(loadState())} />;
+  }
+  return <App initialState={initialState} onPersist={persist} account={user} syncState={syncState} onSignOut={signOutUser} />;
+}
+
+createRoot(document.getElementById("root")).render(<AppRoot />);
 

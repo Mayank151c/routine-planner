@@ -1,6 +1,6 @@
 # Rhythm — Personal Productivity
 
-Rhythm is a responsive React app for tasks, habits, goals, discipline journeys, points, analytics, notifications, and account data management.
+Rhythm is a responsive React app for tasks, habits, goals, points, analytics, notifications, and account data management.
 
 ## Run locally
 
@@ -16,9 +16,37 @@ npm.cmd run build
 npm.cmd run preview
 ```
 
-## Data mode
+## Data modes
 
-This delivery is a fully usable browser demo. It initializes representative data and persists changes in `localStorage`; it does not send data to third-party services. Firebase-ready per-user collections and security boundaries are documented below so a real backend can replace the adapter without redesigning the UI.
+Without Firebase environment variables, the app stays in local demo mode and uses `localStorage`.
+
+When Firebase is configured, email/password authentication is required and each signed-in user reads and writes a private `users/{uid}` document.
+
+### Firebase setup
+
+1. Create a Firebase project and register a Web app.
+2. Enable **Authentication > Sign-in method > Email/Password**.
+3. Create a Firestore database.
+4. Copy [.env.example](.env.example) to `.env.local`.
+5. Fill the four `VITE_FIREBASE_*` values from the Firebase Web app configuration.
+6. Deploy [firestore.rules](firestore.rules) to the project.
+7. Restart `npm.cmd run dev`.
+8. Create an account.
+9. Choose either:
+   - Start with an empty workspace, or
+   - Import this browser's existing local state.
+
+Example environment file:
+
+```dotenv
+VITE_FIREBASE_API_KEY=...
+VITE_FIREBASE_AUTH_DOMAIN=your-project.firebaseapp.com
+VITE_FIREBASE_PROJECT_ID=your-project
+VITE_FIREBASE_APP_ID=...
+VITE_USE_FIREBASE_EMULATORS=false
+```
+
+Do not put service-account private keys in the frontend. Firebase Web configuration values identify the project; access control must come from Authentication and Firestore rules.
 
 ## Implementation decisions
 
@@ -26,33 +54,48 @@ This delivery is a fully usable browser demo. It initializes representative data
 - Backdating grace period: 48 hours, configurable
 - Maximum task repetitions: 1 by default
 - Daily pending summary: 8:00 PM local time
-- Milestone bonuses: 100 / 300 / 500 points
+- Habit milestone bonuses default to 5 / 10 / 20 points and are configurable per habit
 - Broken-streak penalty: 50% of associated milestone bonus
 - Task and milestone points are stored as append-only ledger entries
 - Notification read and dismissed states remain separate from notification history
 - Hard reset deletes local app data but does not affect an authentication account
 
-## Firebase-ready structure
+## Current Firebase structure
 
-The app model maps to:
+The first integration phase stores one backward-compatible state object:
 
 ```text
-users/{userId}/
-  profile
-  settings
-  tasks/{taskId}
-  taskOccurrences/{occurrenceId}
-  habits/{habitId}
-  habitOccurrences/{occurrenceId}
-  goals/{goalId}
-  goalMilestones/{milestoneId}
-  disciplineJourneys/{journeyId}
-  pointTransactions/{transactionId}
-  notifications/{notificationId}
+users/{uid}
+  schemaVersion
+  state
+  updatedAt
 ```
 
-Authoritative point awards, milestone rewards and penalties, recurrence occurrence generation, grace-expiry processing, notification deduplication, and hard reset require trusted Cloud Functions or another server-side backend before production use. Browser-only code must never calculate or write authoritative point totals.
+Rules restrict this document to its authenticated owner.
+
+## Temporary security limitation
+
+The current phase permits the authenticated browser to save the full state document. Therefore points and milestone bonuses are client-controlled and are suitable for personal/demo sync only. Before multi-user or competitive use, migrate point awards, reversal validation, milestone rewards, and hard reset to trusted Callable Cloud Functions, then deny direct client writes to those records.
 
 ## Firebase and cost notes
 
-Firebase Authentication, Firestore, and static Hosting can fit free-tier usage for a small personal app, but limits change. Push messaging is optional and has not been enabled. Scheduled Cloud Functions may require Blaze billing; verify current limits before enabling daily summaries or expiry processing.
+Firebase Authentication and Firestore can fit free-tier usage for a small personal app, but quotas and billing requirements can change. Confirm current Spark-plan limits in your Firebase console. Push messaging is optional and has not been enabled. Scheduled Cloud Functions and some deployment plans may require Blaze billing; this integration does not enable them.
+
+## Deploy to Firebase Hosting
+
+The repository is already configured for project `rhythm-e22e4`.
+
+```powershell
+npm.cmd run build
+npx firebase-tools login
+npx firebase-tools deploy --only hosting,firestore:rules
+```
+
+For a Hosting-only update:
+
+```powershell
+npm.cmd run build
+npx firebase-tools deploy --only hosting
+```
+
+Firebase prints the production Hosting URL after deployment. Add that domain under **Authentication → Settings → Authorized domains** if it is not already present.
