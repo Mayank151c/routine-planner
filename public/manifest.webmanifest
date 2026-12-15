@@ -1,0 +1,24 @@
+{
+  "name": "Rhythm Personal Productivity",
+  "short_name": "Rhythm",
+  "description": "Tasks, habits, goals, points, and personal analytics.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f5f6f2",
+  "theme_color": "#668b78",
+  "icons": [
+    {
+      "src": "/icons/rhythm-192.svg",
+      "sizes": "192x192",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/rhythm-512.svg",
+      "sizes": "512x512",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

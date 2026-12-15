@@ -99,3 +99,16 @@ npx firebase-tools deploy --only hosting
 ```
 
 Firebase prints the production Hosting URL after deployment. Add that domain under **Authentication → Settings → Authorized domains** if it is not already present.
+
+## PWA and offline behavior
+
+The production build is installable as a PWA. The service worker precaches the app shell, while Firebase Auth and Firestore use their IndexedDB-backed state and queued-write behavior.
+
+- First sign-in and account creation require internet access.
+- Once loaded, signed-in users can continue editing while offline.
+- Firebase queues pending writes and synchronizes them after reconnecting.
+- `localStorage` remains a demo/migration cache, not the cloud source of truth.
+- Updates download in the background. The app shows **Update now** and only reloads after the user confirms.
+- Browsers expose installation differently. Android/desktop Chromium browsers show the in-app install action; iPhone users use Safari → Share → Add to Home Screen.
+
+The current Firestore workspace is still one `users/{uid}` document. For multi-device conflict resistance, future work should split it into granular collections rather than overwriting the full state document.

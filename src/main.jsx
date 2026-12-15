@@ -4,7 +4,8 @@ import { createDefaultForm, createNewUserState, DEFAULT_CATEGORIES, DEFAULT_SETT
 import { formatCalendarDate, shiftCalendarDate, shiftDate, todayKey, utcTimestamp } from "./data/dates";
 import { createDemoSeedState } from "./data/seed";
 import { firebaseConfigured } from "./firebase/client";
-import { createAccountWithEmail, loadCloudState, loginWithEmail, saveCloudState, signOutUser, subscribeToUser } from "./firebase/repository";
+import { createAccountWithEmail, loadCloudState, loginWithEmail, saveCloudState, signOutUser, subscribeToUser, waitForCloudWrites } from "./firebase/repository";
+import { registerPwa } from "./pwa";
 import "./styles.css";
 
 const createId = (prefix) => `${prefix}-${globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`}`;
@@ -1058,17 +1059,35 @@ function CloudSetup({ onStartFresh, onImportLocal }) {
   );
 }
 
+function PwaBanner({ updateAvailable, offlineReady, installPrompt, onInstall, onUpdate }) {
+  if (!updateAvailable && !offlineReady && !installPrompt) return null;
+  return (
+    <div className="pwa-banner" role="status">
+      <span>{updateAvailable ? "A new Rhythm version is ready." : installPrompt ? "Install Rhythm for faster offline access." : "Rhythm is ready for offline use."}</span>
+      {updateAvailable && <button onClick={onUpdate}>Update now</button>}
+      {!updateAvailable && installPrompt && <button onClick={onInstall}>Install</button>}
+    </div>
+  );
+}
+
 function AppRoot() {
-  const [user, setUser] = useState(undefined);
+  const [user, setUser] = useState(() => firebaseConfigured && !navigator.onLine ? null : undefined);
   const [initialState, setInitialState] = useState(null);
   const [needsSetup, setNeedsSetup] = useState(false);
   const [cloudLoading, setCloudLoading] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [syncState, setSyncState] = useState("Cloud connected");
+  const [updateAvailable, setUpdateAvailable] = useState(false);
+  const [offlineReady, setOfflineReady] = useState(false);
+  const [installPrompt, setInstallPrompt] = useState(null);
+  const [updateServiceWorker, setUpdateServiceWorker] = useState(null);
 
   useEffect(() => {
     if (!firebaseConfigured) return;
-    return subscribeToUser(async authenticatedUser => {
+    const offlineFallback = !navigator.onLine
+      ? setTimeout(() => setUser(current => current === undefined ? null : current), 1500)
+      : null;
+    const unsubscribe = subscribeToUser(async authenticatedUser => {
       setUser(authenticatedUser);
       setInitialState(null);
       setNeedsSetup(false);
@@ -1085,24 +1104,76 @@ function AppRoot() {
         setCloudLoading(false);
       }
     });
+    return () => {
+      clearTimeout(offlineFallback);
+      unsubscribe();
+    };
   }, []);
+
+  useEffect(() => {
+    const updateSW = registerPwa({
+      onNeedRefresh() {
+        setUpdateAvailable(true);
+      },
+      onOfflineReady() {
+        setOfflineReady(true);
+        setTimeout(() => setOfflineReady(false), 5000);
+      }
+    });
+    setUpdateServiceWorker(() => updateSW);
+  }, []);
+
+  useEffect(() => {
+    const captureInstallPrompt = event => {
+      event.preventDefault();
+      setInstallPrompt(event);
+    };
+    window.addEventListener("beforeinstallprompt", captureInstallPrompt);
+    window.addEventListener("appinstalled", () => setInstallPrompt(null));
+    return () => window.removeEventListener("beforeinstallprompt", captureInstallPrompt);
+  }, []);
+
+  useEffect(() => {
+    const online = () => {
+      if (!user) return setSyncState("Online");
+      setSyncState("Syncing queued changes…");
+      waitForCloudWrites().then(() => setSyncState(navigator.onLine ? "Cloud connected" : "Offline — changes queued")).catch(() => setSyncState("Cloud sync failed"));
+    };
+    const offline = () => setSyncState("Offline — changes queued");
+    window.addEventListener("online", online);
+    window.addEventListener("offline", offline);
+    if (!navigator.onLine) offline();
+    return () => {
+      window.removeEventListener("online", online);
+      window.removeEventListener("offline", offline);
+    };
+  }, [user]);
+
+  const installPwa = async () => {
+    if (!installPrompt) return;
+    await installPrompt.prompt();
+    await installPrompt.userChoice;
+    setInstallPrompt(null);
+  };
+  const applyUpdate = () => updateServiceWorker?.(true);
+  const pwaBanner = <PwaBanner updateAvailable={updateAvailable} offlineReady={offlineReady} installPrompt={installPrompt} onInstall={installPwa} onUpdate={applyUpdate} />;
 
   const persist = useCallback(async state => {
     if (!user) return;
-    setSyncState("Saving…");
+    setSyncState(navigator.onLine ? "Saving…" : "Offline — changes queued");
     try {
       await saveCloudState(user.uid, state);
-      setSyncState("Cloud connected");
+      setSyncState(navigator.onLine ? "Cloud connected" : "Offline — changes queued");
     } catch (error) {
       setSyncState(`Cloud save failed: ${error.message}`);
     }
   }, [user]);
 
-  if (!firebaseConfigured) return <App />;
-  if (user === undefined) return <div className="app-loading">Connecting…</div>;
-  if (cloudLoading) return <div className="app-loading">Loading your cloud workspace…</div>;
-  if (loadError) return <div className="app-loading error">{loadError}<button className="secondary-button" onClick={() => window.location.reload()}>Retry</button></div>;
-  if (!user) return <AuthScreen onSignIn={loginWithEmail} onCreateAccount={createAccountWithEmail} />;
+  if (!firebaseConfigured) return <><App />{pwaBanner}</>;
+  if (user === undefined) return <><div className="app-loading">Connecting…</div>{pwaBanner}</>;
+  if (cloudLoading) return <><div className="app-loading">Loading your cloud workspace…</div>{pwaBanner}</>;
+  if (loadError) return <><div className="app-loading error">{loadError}<button className="secondary-button" onClick={() => window.location.reload()}>Retry</button></div>{pwaBanner}</>;
+  if (!user) return <><AuthScreen onSignIn={loginWithEmail} onCreateAccount={createAccountWithEmail} />{pwaBanner}</>;
   if (needsSetup || !initialState) {
     const initialize = async state => {
       setSyncState("Saving workspace…");
@@ -1115,9 +1186,9 @@ function AppRoot() {
         setLoadError(`Unable to initialize your workspace: ${error.message}`);
       }
     };
-    return <CloudSetup onStartFresh={() => initialize(createNewUserState())} onImportLocal={() => initialize(loadState())} />;
+    return <><CloudSetup onStartFresh={() => initialize(createNewUserState())} onImportLocal={() => initialize(loadState())} />{pwaBanner}</>;
   }
-  return <App initialState={initialState} onPersist={persist} account={user} syncState={syncState} onSignOut={signOutUser} />;
+  return <><App initialState={initialState} onPersist={persist} account={user} syncState={syncState} onSignOut={signOutUser} />{pwaBanner}</>;
 }
 
 createRoot(document.getElementById("root")).render(<AppRoot />);
