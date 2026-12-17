@@ -70,10 +70,10 @@ export const createDemoSeedState = (timeZone = "Asia/Kolkata") => {
   // Sample tasks include one completed task and one repeatable task so the
   // completion, points, correction, and progressive-row states are visible.
   tasks: [
-    { id: "t1", title: "Morning workout", description: "Strength and mobility", category: "Health", importance: "High", difficulty: "Hard", dueDate: todayKey(timeZone), recurrence: "Daily", repeatable: true, maxRepetitions: 1, points: 10, completions: 1, completionIds: ["c1"], habitId: "h1", goalId: "g3", goalContributionHours: 1, createdAt, timeZone },
-    { id: "t2", title: "Read 20 pages", description: "Atomic Habits", category: "Learning", importance: "Medium", difficulty: "Medium", dueDate: todayKey(timeZone), recurrence: "Daily", repeatable: false, maxRepetitions: 1, points: 6, completions: 0, habitId: "h3", goalId: "g2", goalContributionHours: 0.5, createdAt, timeZone },
-    { id: "t3", title: "Plan tomorrow", description: "Review calendar and priorities", category: "Personal", importance: "Medium", difficulty: "Easy", dueDate: todayKey(timeZone), recurrence: "Daily", repeatable: false, maxRepetitions: 1, points: 3, completions: 0, habitId: "h2", createdAt, timeZone },
-    { id: "t4", title: "Deep work session", description: "Complete project brief", category: "Career", importance: "High", difficulty: "Hard", dueDate: todayKey(timeZone), recurrence: "Daily", repeatable: true, maxRepetitions: 3, points: 10, completions: 0, goalId: "g1", goalContributionHours: 1.5, createdAt, timeZone }
+    { id: "t1", title: "Morning workout", description: "Strength and mobility", category: "Health", importance: "High", difficulty: "Hard", dueDate: todayKey(timeZone), startDate: shiftDate(-89, timeZone), endDate: null, recurrence: "Daily", repeatable: true, maxRepetitions: 1, points: 10, completions: 1, completionIds: ["c1"], habitId: "h1", goalId: "g3", goalContributionHours: 1, createdAt, timeZone },
+    { id: "t2", title: "Read 20 pages", description: "Atomic Habits", category: "Learning", importance: "Medium", difficulty: "Medium", dueDate: todayKey(timeZone), startDate: shiftDate(-89, timeZone), endDate: null, recurrence: "Daily", repeatable: false, maxRepetitions: 1, points: 6, completions: 0, habitId: "h3", goalId: "g2", goalContributionHours: 0.5, createdAt, timeZone },
+    { id: "t3", title: "Plan tomorrow", description: "Review calendar and priorities", category: "Personal", importance: "Medium", difficulty: "Easy", dueDate: todayKey(timeZone), startDate: shiftDate(-89, timeZone), endDate: null, recurrence: "Daily", repeatable: false, maxRepetitions: 1, points: 3, completions: 0, habitId: "h2", createdAt, timeZone },
+    { id: "t4", title: "Deep work session", description: "Complete project brief", category: "Career", importance: "High", difficulty: "Hard", dueDate: todayKey(timeZone), startDate: shiftDate(-89, timeZone), endDate: null, recurrence: "Daily", repeatable: true, maxRepetitions: 3, points: 10, completions: 0, goalId: "g1", goalContributionHours: 1.5, createdAt, timeZone }
   ],
 
   // Habit history is represented as newest-to-oldest binary demo entries.
@@ -84,9 +84,9 @@ export const createDemoSeedState = (timeZone = "Asia/Kolkata") => {
   ],
 
   goals: [
-    { id: "g1", title: "Complete React course", description: "Finish the remaining lessons through focused work sessions.", category: "Learning", importance: "High", startDate: shiftDate(-17, timeZone), targetDate: shiftDate(12, timeZone), progress: 60, current: 18, target: 30, targetHours: 30, unit: "hours" },
-    { id: "g2", title: "Build a reading habit", description: "Invest 10 focused hours in regular reading.", category: "Learning", importance: "Medium", startDate: shiftDate(-9, timeZone), targetDate: shiftDate(10, timeZone), progress: 50, current: 5, target: 10, targetHours: 10, unit: "hours" },
-    { id: "g3", title: "Train for a 10K", description: "Build running fitness through regular workout sessions.", category: "Health", importance: "Low", startDate: shiftDate(-11, timeZone), targetDate: shiftDate(18, timeZone), progress: 40, current: 12, target: 30, targetHours: 30, unit: "hours" }
+    { id: "g1", title: "Complete React course", description: "Finish the remaining lessons through focused work sessions.", category: "Learning", importance: "High", startDate: shiftDate(-17, timeZone), endDate: shiftDate(12, timeZone), progress: 60, current: 18, target: 30, targetHours: 30, unit: "hours" },
+    { id: "g2", title: "Build a reading habit", description: "Invest 10 focused hours in regular reading.", category: "Learning", importance: "Medium", startDate: shiftDate(-9, timeZone), endDate: shiftDate(10, timeZone), progress: 50, current: 5, target: 10, targetHours: 10, unit: "hours" },
+    { id: "g3", title: "Train for a 10K", description: "Build running fitness through regular workout sessions.", category: "Health", importance: "Low", startDate: shiftDate(-11, timeZone), endDate: shiftDate(18, timeZone), progress: 40, current: 12, target: 30, targetHours: 30, unit: "hours" }
   ],
 
   journeys: [

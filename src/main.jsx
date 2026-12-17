@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { createDefaultForm, createNewUserState, DEFAULT_CATEGORIES, DEFAULT_SETTINGS } from "./data/defaults";
-import { formatCalendarDate, shiftCalendarDate, shiftDate, todayKey, utcTimestamp } from "./data/dates";
+import { formatCalendarDate, recurrenceLabel, recurrencePeriod, shiftCalendarDate, shiftDate, todayKey, utcTimestamp } from "./data/dates";
 import { createDemoSeedState } from "./data/seed";
 import { firebaseConfigured } from "./firebase/client";
 import { createAccountWithEmail, loadCloudState, loginWithEmail, saveCloudState, signOutUser, subscribeToUser, waitForCloudWrites } from "./firebase/repository";
@@ -15,7 +15,7 @@ const sortGoalsByPriority = goals => [...goals].sort((a, b) =>
 );
 const icons = {
   dashboard: "⌂", tasks: "✓", habits: "flame", goals: "target", journey: "⚑",
-  analytics: "chart", notifications: "bell", settings: "⚙"
+  analytics: "chart", settings: "⚙"
 };
 function loadState() {
   try {
@@ -30,19 +30,26 @@ function loadState() {
       target: 30,
       current: Math.min(30, Number(((goal.progress || 0) * 0.3).toFixed(1))),
       unit: "hours"
+    })).map(goal => ({
+      ...goal,
+      endDate: goal.endDate || goal.targetDate || null
     })).map(goal => goal.current >= goal.target && !goal.completedAt ? {
       ...goal,
       completedAt: utcTimestamp(),
       completedDate: todayKey(savedState.settings?.timezone || DEFAULT_SETTINGS.timezone),
       progress: 100
     } : goal);
-    const tasks = (savedState.tasks || []).map(task => task.goalId && !task.goalContributionHours
-      ? { ...task, goalContributionHours: 1 }
-      : task);
+    const tasks = (savedState.tasks || []).map(task => ({
+      ...task,
+      startDate: task.startDate || task.dueDate || todayKey(savedState.settings?.timezone || DEFAULT_SETTINGS.timezone),
+      endDate: task.endDate || (task.recurrence === "One-time" ? task.dueDate : null),
+      goalContributionHours: task.goalId && !task.goalContributionHours ? 1 : task.goalContributionHours
+    }));
     const habits = (savedState.habits || []).map(habit => ({
       ...habit,
       milestoneBonuses: habit.milestoneBonuses || { 21: 5, 50: 10, 90: 20 },
       startDate: habit.startDate || habit.history?.[0]?.date || shiftDate(-(habit.history?.length || 1) + 1, savedState.settings?.timezone || DEFAULT_SETTINGS.timezone),
+      endDate: habit.endDate || null,
       history: (habit.history || []).map((entry, index, history) => typeof entry === "number"
         ? { date: shiftDate(index - history.length + 1, savedState.settings?.timezone || DEFAULT_SETTINGS.timezone), completed: entry }
         : entry)
@@ -78,17 +85,18 @@ function Dashboard({ state, allPoints, pointsToday, onComplete, onUndo, navigate
     };
   });
   const maxWeekPoints = Math.max(target, 1, ...weekPoints.map(day => day.amount));
-  const taskEntries = state.tasks.flatMap(task =>
-    Array.from({ length: Math.min(task.completions + 1, task.maxRepetitions) }, (_, repetition) => ({ task, repetition }))
-  );
+  const taskEntries = state.tasks.filter(task => isTaskScheduled(task, currentDate)).flatMap(task => {
+    const occurrence = getTaskOccurrence(state, task.id, currentDate);
+    return Array.from({ length: Math.min(occurrence.count + 1, task.maxRepetitions) }, (_, repetition) => ({ task, repetition, occurrence }));
+  });
   return (
     <div className="content">
       <div className="dashboard-grid">
         <section className="panel tasks-panel">
-          <PanelHeader title="Today's tasks" action="View all" onAction={() => navigate("Tasks")} />
+          <PanelHeader title={state.settings.showTestDate ? `Tasks for ${formatDate(currentDate)}` : "Today's tasks"} action="View all" onAction={() => navigate("Tasks")} />
           <div className="task-list">
-            {taskEntries.map(({ task, repetition }) => {
-              const completed = repetition < task.completions;
+            {taskEntries.map(({ task, repetition, occurrence }) => {
+              const completed = repetition < occurrence.count;
               const linkedGoal = state.goals.find(goal => goal.id === task.goalId);
               const linkedHabit = state.habits.find(habit => habit.id === task.habitId);
               return <div className={completed ? "task-row done" : "task-row"} key={`${task.id}-${repetition}`}>
@@ -111,7 +119,7 @@ function Dashboard({ state, allPoints, pointsToday, onComplete, onUndo, navigate
         <section className="panel habits-panel">
           <PanelHeader title="Habit rhythm" action="Manage" onAction={() => navigate("Habits")} />
           <div className="mini-habits">
-          {state.habits.map(h => {
+          {state.habits.filter(h => isActiveOnDate(h, effectiveToday(state.settings))).map(h => {
             const metrics = getHabitMetrics(h, effectiveToday(state.settings));
             return <div className="mini-habit" key={h.id}><span className="habit-dot" style={{ background: h.color }}></span><strong>{h.title}</strong><div className="bar"><i style={{ width: `${metrics.consistency}%`, background: h.color }} /></div><b>{metrics.consistency}%</b></div>;
           })}
@@ -127,8 +135,8 @@ function Dashboard({ state, allPoints, pointsToday, onComplete, onUndo, navigate
 
         <section className="panel goal-panel">
           <PanelHeader title="Goal progress" action="View goals" onAction={() => navigate("Goals")} />
-          {sortGoalsByPriority(state.goals.filter(goal => !goal.completedAt)).slice(0, 3).map(goal => (
-            <div className="goal-row" key={goal.id}><div><strong>{goal.title}</strong><span>Due {formatDate(goal.targetDate)}</span></div><div className="goal-progress"><i style={{ width: `${goal.progress}%` }} /></div><b>{formatGoalProgress(goal.progress)}</b></div>
+          {sortGoalsByPriority(state.goals.filter(goal => !goal.completedAt && isActiveOnDate(goal, effectiveToday(state.settings)))).slice(0, 3).map(goal => (
+            <div className="goal-row" key={goal.id}><div><strong>{goal.title}</strong><span>{goal.endDate ? `Active until ${formatDate(goal.endDate)}` : "Ongoing"}</span></div><div className="goal-progress"><i style={{ width: `${goal.progress}%` }} /></div><b>{formatGoalProgress(goal.progress)}</b></div>
           ))}
         </section>
       </div>
@@ -148,11 +156,14 @@ function TrashIcon() {
   return <svg className="trash-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13M10 11v5M14 11v5" /></svg>;
 }
 
+function EditIcon() {
+  return <svg className="edit-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m14 5 5 5M4 20l4.5-1 10-10a2.1 2.1 0 0 0-3-3l-10 10L4 20Z" /></svg>;
+}
+
 function NavigationIcon({ name }) {
   if (name === "habits") return <svg className="nav-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M13.5 3.5c.8 3.2-1.5 4.3-3 6.2-1.3 1.7-.8 3.4.4 4.2-.2-1.7.9-2.8 2.2-3.8.3 2.5 3.5 3 3.5 5.7 0 2.8-2.3 4.7-5 4.7-3.4 0-6.1-2.5-6.1-6 0-4.8 4.6-7.4 8-11Z" /></svg>;
   if (name === "goals") return <svg className="nav-svg" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="13" r="7" /><circle cx="11" cy="13" r="3" /><path d="m14 10 6-6M16 4h4v4" /></svg>;
   if (name === "analytics") return <svg className="nav-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19V9M11 19V5M17 19v-7M3 21h18" /></svg>;
-  if (name === "notifications") return <BellIcon />;
   return <span>{icons[name]}</span>;
 }
 
@@ -166,34 +177,24 @@ function PanelHeader({ title, action, onAction }) {
 function TasksPage({ state, setState, onComplete, onUndo, openModal, notify }) {
   const [filter, setFilter] = useState("All");
   const [taskToDelete, setTaskToDelete] = useState(null);
-  const tasks = filter === "All" ? state.tasks : state.tasks.filter(t => t.category === filter);
-  const taskEntries = tasks.flatMap(task =>
-    Array.from({ length: Math.min(task.completions + 1, task.maxRepetitions) }, (_, repetition) => ({ task, repetition }))
-  );
+  const occurrenceDate = effectiveToday(state.settings);
+  const tasks = state.tasks
+    .filter(task => isTaskScheduled(task, occurrenceDate))
+    .filter(task => filter === "All" || task.category === filter);
+  const taskEntries = tasks.flatMap(task => {
+    const occurrence = getTaskOccurrence(state, task.id, occurrenceDate);
+    return Array.from({ length: Math.min(occurrence.count + 1, task.maxRepetitions) }, (_, repetition) => ({ task, repetition, occurrence }));
+  });
   const activeAwards = task => {
-    if (task.completions <= 0) return [];
-    const activeCompletionIds = new Set(task.completionIds || []);
-    return state.ledger.filter(entry =>
-      entry.type === "task" &&
-      entry.amount > 0 &&
-      activeCompletionIds.has(entry.completionId) &&
-      (entry.taskId ? entry.taskId === task.id : entry.title === task.title) &&
-      !state.ledger.some(adjustment => adjustment.reversesTransactionId === entry.id)
-    );
+    return getTaskOccurrence(state, task.id, occurrenceDate).entries;
   };
   const deletePoints = taskToDelete ? activeAwards(taskToDelete).reduce((sum, entry) => sum + entry.amount, 0) : 0;
   const confirmDelete = () => {
     if (!taskToDelete) return;
     const deletedTask = taskToDelete;
     setState(s => {
-      const activeCompletionIds = new Set(deletedTask.completionIds || []);
-      const awards = deletedTask.completions <= 0 ? [] : s.ledger.filter(entry =>
-        entry.type === "task" &&
-        entry.amount > 0 &&
-        activeCompletionIds.has(entry.completionId) &&
-        (entry.taskId ? entry.taskId === deletedTask.id : entry.title === deletedTask.title) &&
-        !s.ledger.some(adjustment => adjustment.reversesTransactionId === entry.id)
-      );
+      const awards = getTaskOccurrence(s, deletedTask.id, occurrenceDate).entries;
+      const activeCompletionIds = new Set(awards.map(entry => entry.completionId));
       const corrections = awards.map(entry => ({
         id: createId("correction"),
         taskId: deletedTask.id,
@@ -227,7 +228,7 @@ function TasksPage({ state, setState, onComplete, onUndo, openModal, notify }) {
         createdAt: utcTimestamp(),
         timeZone: s.settings.timezone
       }));
-      const habitProgress = deletedTask.completions <= 0 ? [] : (s.habitOccurrences || []).filter(entry =>
+      const habitProgress = (s.habitOccurrences || []).filter(entry =>
         !entry.reversesOccurrenceId &&
         activeCompletionIds.has(entry.completionId) &&
         entry.taskId === deletedTask.id &&
@@ -238,16 +239,11 @@ function TasksPage({ state, setState, onComplete, onUndo, openModal, notify }) {
         const replacementTask = s.tasks.find(task =>
           task.id !== deletedTask.id &&
           task.habitId === entry.habitId &&
-          task.completions > 0
+          getTaskOccurrence(s, task.id, entry.date).count > 0
         );
-        const replacement = replacementTask && s.ledger.find(award =>
-          award.type === "task" &&
-          award.amount > 0 &&
-          award.taskId === replacementTask.id &&
-          (award.occurrenceDate || award.date) === entry.date &&
-          replacementTask.completionIds?.includes(award.completionId) &&
-          !s.ledger.some(adjustment => adjustment.reversesTransactionId === award.id)
-        );
+        const replacement = replacementTask
+          ? getTaskOccurrence(s, replacementTask.id, entry.date).entries[0]
+          : null;
         if (replacement) habitReplacements.set(entry.id, replacement);
       });
       const reversibleHabitProgress = habitProgress.filter(entry => !habitReplacements.has(entry.id));
@@ -319,14 +315,14 @@ function TasksPage({ state, setState, onComplete, onUndo, openModal, notify }) {
       </div>
       <section className="panel table-panel">
         <div className="task-table-head"><span>Task</span><span>Schedule</span><span>Points</span><span>Status</span></div>
-        {taskEntries.map(({ task, repetition }) => {
-          const completed = repetition < task.completions;
+        {taskEntries.map(({ task, repetition, occurrence }) => {
+          const completed = repetition < occurrence.count;
           const linkedGoal = state.goals.find(goal => goal.id === task.goalId);
           const linkedHabit = state.habits.find(habit => habit.id === task.habitId);
           return <div className="task-table-row" key={`${task.id}-${repetition}`}>
             <div className="task-cell"><button className={`check${completed ? " checked" : ""}`} onClick={() => completed ? onUndo(task.id, repetition) : onComplete(task.id)} aria-label={`${completed ? "Undo" : "Complete"} ${task.title}${task.maxRepetitions > 1 ? `, repetition ${repetition + 1}` : ""}`}>{completed ? "✓" : ""}</button><div><strong>{task.title}</strong><span>{task.category} · {task.importance} · {task.difficulty}{task.maxRepetitions > 1 ? ` · ${repetition + 1}/${task.maxRepetitions}` : ""}{linkedGoal ? ` · Goal: ${linkedGoal.title}` : ""}{linkedHabit ? ` · Habit: ${linkedHabit.title}` : ""}</span></div></div>
-            <span>{task.recurrence} · {formatDate(task.dueDate)}</span><b className="points-pill">+{getTaskAwardPoints(task, state)}</b>
-            <div className="status-wrap"><span className={completed ? "status complete" : "status"}>{completed ? "Completed" : "Pending"}</span><button className="delete-button" aria-label={`Delete ${task.title}`} onClick={() => setTaskToDelete(task)}><TrashIcon /></button></div>
+            <span>{task.recurrence} · {task.recurrence === "One-time" ? formatDate(task.startDate) : recurrenceLabel(task.recurrence, occurrenceDate).replace(/^\d{4}-\d{2}-\d{2}$/, formatDate(occurrenceDate))}</span><b className="points-pill">+{getTaskAwardPoints(task, state)}</b>
+            <div className="status-wrap"><span className={completed ? "status complete" : "status"}>{completed ? "Completed" : "Pending"}</span><button className="edit-button" aria-label={`Edit ${task.title}`} onClick={() => openModal("task", task)}><EditIcon /></button><button className="delete-button" aria-label={`Delete ${task.title}`} onClick={() => setTaskToDelete(task)}><TrashIcon /></button></div>
           </div>;
         })}
       </section>
@@ -347,19 +343,11 @@ function TasksPage({ state, setState, onComplete, onUndo, openModal, notify }) {
   );
 }
 
-function HabitsPage({ state, setState, openModal }) {
+function HabitsPage({ state, openModal }) {
   const currentDate = effectiveToday(state.settings);
   const currentMonth = currentDate.slice(0, 7);
   const daysInMonth = new Date(Number(currentMonth.slice(0, 4)), Number(currentMonth.slice(5, 7)), 0).getDate();
-  const hiddenHabitIds = state.settings.hiddenHabitIds || [];
-  const visibleHabits = state.habits.filter(habit => !hiddenHabitIds.includes(habit.id));
-  const hideHabit = habitId => setState(current => ({
-    ...current,
-    settings: {
-      ...current.settings,
-      hiddenHabitIds: [...new Set([...(current.settings.hiddenHabitIds || []), habitId])]
-    }
-  }));
+  const visibleHabits = state.habits.filter(habit => isActiveOnDate(habit, currentDate));
   return (
     <div className="content">
       <div className="page-toolbar"><h2>Consistency, not perfection</h2><button className="secondary-button" onClick={() => openModal("habit")}>+ New habit</button></div>
@@ -369,7 +357,7 @@ function HabitsPage({ state, setState, openModal }) {
           const activeBonus = getHabitBonus(habit, metrics.streak);
           return (
           <section className="panel habit-card" key={habit.id}>
-            <div className="habit-card-head"><span className="habit-icon" style={{ background: habit.color }}><NavigationIcon name="habits" /></span><button className="habit-hide-button" aria-label={`Hide ${habit.title}`} title="Hide habit" onClick={() => hideHabit(habit.id)}>Hide</button></div>
+            <div className="habit-card-head"><span className="habit-icon" style={{ background: habit.color }}><NavigationIcon name="habits" /></span><button className="edit-button" aria-label={`Edit ${habit.title}`} onClick={() => openModal("habit", habit)}><EditIcon /></button></div>
             <h2>{habit.title}</h2><p>{habit.category} · Daily</p>
             <div className="habit-stats"><div><strong>{metrics.streak}</strong><span>day streak</span></div><div><strong>{metrics.consistency}%</strong><span>all-time consistency</span></div></div>
             <small className="habit-since">Tracking since {formatDate(habit.startDate)}</small>
@@ -383,7 +371,6 @@ function HabitsPage({ state, setState, openModal }) {
           </section>
         );})}
       </div>
-      {hiddenHabitIds.length > 0 && <p className="hidden-habits-note">{hiddenHabitIds.length} hidden {hiddenHabitIds.length === 1 ? "habit" : "habits"}. Restore visibility from Settings.</p>}
     </div>
   );
 }
@@ -391,8 +378,8 @@ function HabitsPage({ state, setState, openModal }) {
 function GoalsPage({ state, openModal }) {
   const [completedRange, setCompletedRange] = useState("7");
   const goals = sortGoalsByPriority(state.goals);
-  const activeGoals = goals.filter(goal => !goal.completedAt);
-  const completedGoals = goals.filter(goal => goal.completedAt).filter(goal => {
+  const activeGoals = goals.filter(goal => !goal.completedAt && isActiveOnDate(goal, effectiveToday(state.settings)));
+  const completedGoals = goals.filter(goal => goal.completedAt && isActiveOnDate(goal, effectiveToday(state.settings))).filter(goal => {
     if (completedRange === "all") return true;
     const cutoff = shiftDate(-Number(completedRange), state.settings.timezone, new Date(`${effectiveToday(state.settings)}T12:00:00Z`));
     return goal.completedDate >= cutoff;
@@ -402,7 +389,7 @@ function GoalsPage({ state, openModal }) {
       <div className="goal-card-top"><div className="goal-chips"><span className="category-chip">{goal.category}</span><span className={`priority-chip ${goal.importance.toLowerCase()}`}>{goal.importance} priority</span></div><button className="goal-menu-button" aria-label={`Edit ${goal.title}`} onClick={() => openModal("goal", goal)}>•••</button></div>
       <h2>{goal.title}</h2>
       <p>{goal.description || "Complete linked tasks to make progress."}</p>
-      <p>Target: {goal.targetHours || goal.target} hours · Due {formatDate(goal.targetDate)}</p>
+      <p>Target: {goal.targetHours || goal.target} hours · {goal.endDate ? `Until ${formatDate(goal.endDate)}` : "No end date"}</p>
       <div className="goal-big"><strong>{formatGoalProgress(goal.progress)}</strong><span>{Math.min(goal.current, goal.target)} of {goal.target} hours</span></div>
       <div className="goal-bar"><i style={{ width: `${goal.progress}%` }} /></div>
       <small className="goal-help">{goal.completedAt ? `Completed ${formatDate(goal.completedDate)}` : "Progress updates by the task's estimated hours on every completion."}</small>
@@ -476,7 +463,7 @@ function getHabitBonus(habit, streak) {
 function getTaskAwardPoints(task, state, date = effectiveToday(state.settings)) {
   if (!task.habitId) return task.points;
   const habit = state.habits.find(item => item.id === task.habitId);
-  if (!habit) return task.points;
+  if (!habit || !isActiveOnDate(habit, date)) return task.points;
   const history = habitHistoryForDate(habit, date)
     ? habit.history
     : updateHabitHistory(habit.history, date, 1);
@@ -487,6 +474,44 @@ function effectiveToday(settings) {
   return settings.showTestDate && settings.testDate
     ? settings.testDate
     : todayKey(settings.timezone);
+}
+
+function getTaskOccurrence(state, taskId, date = effectiveToday(state.settings)) {
+  const task = state.tasks.find(item => item.id === taskId);
+  if (task && task.recurrence === "One-time" && task.startDate !== date) {
+    return { entries: [], count: 0, completionIds: [], period: recurrencePeriod(task.recurrence, task.startDate) };
+  }
+  const recurrence = task?.recurrence || "Daily";
+  const periodDate = recurrence === "One-time" ? task?.startDate || date : date;
+  const period = recurrencePeriod(recurrence, periodDate);
+  const entries = state.ledger
+    .filter(entry =>
+      entry.type === "task" &&
+      entry.amount > 0 &&
+      entry.taskId === taskId &&
+      (entry.periodKey || recurrencePeriod(recurrence, entry.occurrenceDate || entry.date)) === period &&
+      !state.ledger.some(adjustment => adjustment.reversesTransactionId === entry.id)
+    )
+    .sort((a, b) => (a.completionIndex || 0) - (b.completionIndex || 0));
+  return {
+    entries,
+    count: entries.length,
+    completionIds: entries.map(entry => entry.completionId).filter(Boolean),
+    period
+  };
+}
+
+function isActiveOnDate(item, date) {
+  const startDate = item.startDate;
+  const endDate = item.endDate;
+  return (!startDate || date >= startDate) && (!endDate || date <= endDate);
+}
+
+function isTaskScheduled(task, date) {
+  const startDate = task.startDate || task.dueDate;
+  const endDate = task.endDate;
+  if (task.recurrence === "One-time") return date === startDate;
+  return isActiveOnDate(task, date);
 }
 
 function App({ initialState, onPersist, account, syncState, onSignOut, localDemo = false }) {
@@ -516,18 +541,22 @@ function App({ initialState, onPersist, account, syncState, onSignOut, localDemo
 
   const updateTaskCompletion = (id) => {
     const task = state.tasks.find(t => t.id === id);
-    if (!task || task.completions >= task.maxRepetitions) return;
+    if (task && !isTaskScheduled(task, currentDate)) {
+      notify(`This task is active from ${formatDate(task.startDate)}${task.endDate ? ` to ${formatDate(task.endDate)}` : ""}`);
+      return;
+    }
+    const occurrence = task && getTaskOccurrence(state, task.id, currentDate);
+    if (!task || occurrence.count >= task.maxRepetitions) return;
     setState(s => {
       const currentTask = s.tasks.find(t => t.id === id);
-      if (!currentTask || currentTask.completions >= currentTask.maxRepetitions) return s;
+      if (!currentTask) return s;
+      const occurrenceDate = effectiveToday(s.settings);
+      const currentOccurrence = getTaskOccurrence(s, currentTask.id, occurrenceDate);
+      if (currentOccurrence.count >= currentTask.maxRepetitions) return s;
       const transactionId = createId("task");
       const completionId = createId("completion");
-      const completionIds = Array.from(
-        { length: currentTask.completions },
-        (_, index) => currentTask.completionIds?.[index] || null
-      );
-      const occurrenceDate = effectiveToday(s.settings);
-      const linkedGoal = s.goals.find(goal => goal.id === currentTask.goalId);
+      const completionIds = currentOccurrence.completionIds;
+      const linkedGoal = s.goals.find(goal => goal.id === currentTask.goalId && isActiveOnDate(goal, occurrenceDate));
       const contributionHours = Number(currentTask.goalContributionHours || 0);
       const goalContribution = linkedGoal && contributionHours > 0 ? {
         id: createId("goal-progress"),
@@ -539,7 +568,7 @@ function App({ initialState, onPersist, account, syncState, onSignOut, localDemo
         createdAt: utcTimestamp(),
         timeZone: s.settings.timezone
       } : null;
-      const linkedHabit = s.habits.find(habit => habit.id === currentTask.habitId);
+      const linkedHabit = s.habits.find(habit => habit.id === currentTask.habitId && isActiveOnDate(habit, occurrenceDate));
       const existingHabitOccurrence = (s.habitOccurrences || []).find(entry =>
         !entry.reversesOccurrenceId &&
         entry.habitId === currentTask.habitId &&
@@ -566,8 +595,13 @@ function App({ initialState, onPersist, account, syncState, onSignOut, localDemo
       const awardedPoints = currentTask.points + (linkedHabit ? getHabitBonus(linkedHabit, projectedHabitStreak) : 0);
       return {
         ...s,
-        tasks: s.tasks.map(t => t.id === id ? { ...t, completions: t.completions + 1, completionIds: [...completionIds, completionId] } : t),
-        ledger: [{ id: transactionId, taskId: currentTask.id, category: currentTask.category, completionId, completionIndex: currentTask.completions, type: "task", amount: awardedPoints, basePoints: currentTask.points, habitBonus: awardedPoints - currentTask.points, title: currentTask.title, date: occurrenceDate, occurrenceDate, createdAt: utcTimestamp(), timeZone: s.settings.timezone }, ...s.ledger],
+        tasks: s.tasks.map(t => t.id === id ? {
+          ...t,
+          completionDate: occurrenceDate,
+          completions: currentOccurrence.count + 1,
+          completionIds: [...completionIds, completionId]
+        } : t),
+        ledger: [{ id: transactionId, taskId: currentTask.id, category: currentTask.category, completionId, completionIndex: currentOccurrence.count, periodKey: currentOccurrence.period, type: "task", amount: awardedPoints, basePoints: currentTask.points, habitBonus: awardedPoints - currentTask.points, title: currentTask.title, date: occurrenceDate, occurrenceDate, createdAt: utcTimestamp(), timeZone: s.settings.timezone }, ...s.ledger],
         goalProgress: goalContribution ? [goalContribution, ...(s.goalProgress || [])] : (s.goalProgress || []),
         habitOccurrences: habitOccurrence ? [habitOccurrence, ...(s.habitOccurrences || [])] : (s.habitOccurrences || []),
         habits: habitOccurrence ? s.habits.map(habit => habit.id === linkedHabit.id ? {
@@ -593,32 +627,34 @@ function App({ initialState, onPersist, account, syncState, onSignOut, localDemo
 
   const undoTaskCompletion = (id, repetition) => {
     const task = state.tasks.find(t => t.id === id);
-    const completionId = task?.completionIds?.[repetition];
+    const occurrence = task && getTaskOccurrence(state, task.id, currentDate);
+    const completionId = occurrence?.entries[repetition]?.completionId;
     const award = task && state.ledger.find(entry =>
       entry.amount > 0 &&
       entry.type === "task" &&
-      (entry.occurrenceDate || entry.date) === currentDate &&
+      (entry.periodKey || recurrencePeriod(task?.recurrence || "Daily", entry.occurrenceDate || entry.date)) === occurrence.period &&
       (entry.taskId ? entry.taskId === task.id : entry.title === task.title) &&
       (completionId ? entry.completionId === completionId : entry.completionIndex === undefined || entry.completionIndex === repetition) &&
       !state.ledger.some(adjustment => adjustment.reversesTransactionId === entry.id)
     );
-    if (!task || !award || task.completions <= 0) {
+    if (!task || !award || occurrence.count <= 0) {
       notify("This completion cannot be corrected because its point record is unavailable");
       return;
     }
 
     setState(s => {
       const currentTask = s.tasks.find(t => t.id === id);
-      const currentCompletionId = currentTask?.completionIds?.[repetition];
+      const currentOccurrence = currentTask && getTaskOccurrence(s, currentTask.id, currentDate);
+      const currentCompletionId = currentOccurrence?.entries[repetition]?.completionId;
       const transaction = s.ledger.find(entry =>
         entry.amount > 0 &&
         entry.type === "task" &&
-        (entry.occurrenceDate || entry.date) === currentDate &&
+        (entry.periodKey || recurrencePeriod(currentTask?.recurrence || "Daily", entry.occurrenceDate || entry.date)) === currentOccurrence?.period &&
         (entry.taskId ? entry.taskId === currentTask?.id : entry.title === currentTask?.title) &&
         (currentCompletionId ? entry.completionId === currentCompletionId : entry.completionIndex === undefined || entry.completionIndex === repetition) &&
         !s.ledger.some(adjustment => adjustment.reversesTransactionId === entry.id)
       );
-      if (!currentTask || currentTask.completions <= 0 || !transaction) return s;
+      if (!currentTask || currentOccurrence.count <= 0 || !transaction) return s;
       const contribution = (s.goalProgress || []).find(entry =>
         entry.amount > 0 &&
         entry.completionId === currentCompletionId &&
@@ -636,7 +672,6 @@ function App({ initialState, onPersist, account, syncState, onSignOut, localDemo
           entry.amount > 0 &&
           entry.completionId !== currentCompletionId &&
           linkedTask?.habitId === habitOccurrence.habitId &&
-          linkedTask?.completionIds?.includes(entry.completionId) &&
           (entry.occurrenceDate || entry.date) === habitOccurrence.date &&
           !s.ledger.some(adjustment => adjustment.reversesTransactionId === entry.id);
       });
@@ -645,8 +680,9 @@ function App({ initialState, onPersist, account, syncState, onSignOut, localDemo
         ...s,
         tasks: s.tasks.map(t => t.id === id ? {
           ...t,
-          completions: t.completions - 1,
-          completionIds: (t.completionIds || []).filter((_, index) => index !== repetition)
+          completionDate: currentDate,
+          completions: Math.max(0, currentOccurrence.count - 1),
+          completionIds: currentOccurrence.completionIds.filter(entryId => entryId !== currentCompletionId)
         } : t),
         ledger: [{
           id: createId("correction"),
@@ -733,10 +769,9 @@ function App({ initialState, onPersist, account, syncState, onSignOut, localDemo
       <aside className="sidebar">
         <button className="brand" onClick={() => navigate("Dashboard")}><span className="brand-mark">R</span><span>Rhythm</span></button>
         <nav>
-          {["Dashboard","Tasks","Habits","Goals","Analytics","Notifications","Settings"].map(name => (
+          {["Dashboard","Tasks","Habits","Goals","Analytics","Settings"].map(name => (
             <button key={name} aria-label={name} className={section === name ? "nav-item active" : "nav-item"} onClick={() => navigate(name)}>
               <span className="nav-icon"><NavigationIcon name={name.toLowerCase()} /></span><span>{name}</span>
-              {name === "Notifications" && unread > 0 && <b className="nav-badge">{unread}</b>}
             </button>
           ))}
         </nav>
@@ -759,7 +794,7 @@ function App({ initialState, onPersist, account, syncState, onSignOut, localDemo
 
         {section === "Dashboard" && <Dashboard state={state} pointsToday={pointsToday} onComplete={updateTaskCompletion} onUndo={undoTaskCompletion} navigate={navigate} openModal={openModal} />}
         {section === "Tasks" && <TasksPage state={state} setState={setState} onComplete={updateTaskCompletion} onUndo={undoTaskCompletion} openModal={openModal} notify={notify} />}
-        {section === "Habits" && <HabitsPage state={state} setState={setState} openModal={openModal} />}
+        {section === "Habits" && <HabitsPage state={state} openModal={openModal} />}
         {section === "Goals" && <GoalsPage state={state} openModal={openModal} />}
         {section === "Analytics" && <AnalyticsPage state={state} />}
         {section === "Notifications" && <NotificationsPage state={state} setState={setState} navigate={navigate} />}
@@ -914,7 +949,6 @@ function SettingsPage({ state, setState, notify }) {
       <section className="panel settings-card"><h2>Preferences</h2><label>Timezone<select value={settings.timezone} onChange={e => update("timezone", e.target.value)}><option>Asia/Kolkata</option><option>UTC</option><option>America/New_York</option><option>Europe/London</option></select></label><label>Grace period (hours)<input type="number" min="1" max="168" value={settings.graceHours} onChange={e => update("graceHours", Number(e.target.value))} /></label><label>Daily notification time<input type="time" value={settings.dailyTime} onChange={e => update("dailyTime", e.target.value)} /></label><label className="toggle-row"><span>Show test date override</span><input type="checkbox" checked={settings.showTestDate} onChange={e => setState(current => ({ ...current, settings: { ...current.settings, showTestDate: e.target.checked, testDate: e.target.checked ? current.settings.testDate || todayKey(current.settings.timezone) : null } }))} /></label>{settings.showTestDate && <p className="form-hint">Testing only. New task completions and analytics use this date until disabled.</p>}</section>
       <section className="panel settings-card"><h2>Point targets</h2><label>Daily target<input type="number" value={settings.dailyTarget} onChange={e => update("dailyTarget", Number(e.target.value))} /></label><label>Weekly target<input type="number" value={settings.weeklyTarget} onChange={e => update("weeklyTarget", Number(e.target.value))} /></label><label>Monthly target<input type="number" value={settings.monthlyTarget} onChange={e => update("monthlyTarget", Number(e.target.value))} /></label></section>
       <section className="panel settings-card"><h2>Notification types</h2>{["Daily pending tasks","Weekly progress","Monthly progress","Milestone achieved","Streak at risk","Points target reminder"].map(name => <label className="toggle-row" key={name}><span>{name}</span><input type="checkbox" defaultChecked /></label>)}</section>
-      <section className="panel settings-card"><h2>Habit visibility</h2><p>Hidden habits keep their history and task links. Turn them back on here whenever needed.</p>{state.habits.length ? state.habits.map(habit => <label className="toggle-row" key={habit.id}><span>{habit.title}</span><input type="checkbox" checked={!(settings.hiddenHabitIds || []).includes(habit.id)} onChange={event => setState(current => ({ ...current, settings: { ...current.settings, hiddenHabitIds: event.target.checked ? (current.settings.hiddenHabitIds || []).filter(id => id !== habit.id) : [...new Set([...(current.settings.hiddenHabitIds || []), habit.id])] } }))} /></label>) : <p>No habits created yet.</p>}</section>
       <section className="panel settings-card danger-card"><h2>Data management</h2><p>Restore the sample workspace or reset all application data while keeping your login identity.</p><button className="secondary-button data-action" onClick={restoreDemo}>Restore demo data</button>{resetStep === 0 ? <button className="danger-button" onClick={() => setResetStep(1)}>Reset application data</button> : resetStep === 1 ? <div className="reset-confirm"><p>Type <strong>RESET</strong> to continue.</p><input value={resetText} onChange={e => setResetText(e.target.value)} /><button disabled={resetText !== "RESET"} onClick={() => setResetStep(2)}>Continue</button></div> : <div className="reset-confirm"><p>This permanently removes tasks, habits, goals, history and notifications.</p><button className="danger-button" onClick={hardReset}>Final confirmation: reset</button><button onClick={() => setResetStep(0)}>Cancel</button></div>}</section>
     </div>
   );
@@ -928,14 +962,39 @@ function Modal({ kind, record, state, setState, close, notify }) {
   const [form, setForm] = useState(() => ({
     ...createDefaultForm(state.settings.timezone),
     dueDate: effectiveToday(state.settings),
-    targetDate: effectiveToday(state.settings),
+    ...(kind === "task" && record ? {
+      title: record.title,
+      description: record.description || "",
+      category: record.category,
+      importance: record.importance,
+      difficulty: record.difficulty,
+      startDate: record.startDate || record.dueDate,
+      endDate: record.recurrence === "One-time" ? record.startDate || record.dueDate : record.endDate || "",
+      recurrence: record.recurrence,
+      repeatable: record.repeatable,
+      maxRepetitions: record.maxRepetitions,
+      points: record.points,
+      habitId: record.habitId || "",
+      goalId: record.goalId || "",
+      goalContributionHours: record.goalContributionHours || 1
+    } : {}),
     ...(kind === "goal" && record ? {
       title: record.title,
       description: record.description || "",
       category: record.category,
       importance: record.importance || "Medium",
       goalHours: record.targetHours || record.target,
-      targetDate: record.targetDate
+      startDate: record.startDate || effectiveToday(state.settings),
+      endDate: record.endDate || record.targetDate || ""
+    } : {}),
+    ...(kind === "habit" && record ? {
+      title: record.title,
+      category: record.category,
+      startDate: record.startDate,
+      endDate: record.endDate || "",
+      habitBonus21: record.milestoneBonuses?.[21] ?? 0,
+      habitBonus50: record.milestoneBonuses?.[50] ?? 0,
+      habitBonus90: record.milestoneBonuses?.[90] ?? 0
     } : {})
   }));
   const set = (key, value) => setForm(s => ({ ...s, [key]: value }));
@@ -945,12 +1004,76 @@ function Modal({ kind, record, state, setState, close, notify }) {
     e.preventDefault();
     if (!form.title.trim()) return;
     if (kind === "task" && (!Number.isInteger(taskPoints) || taskPoints < 1)) return;
+    const currentOccurrenceCount = kind === "task" && record
+      ? getTaskOccurrence(state, record.id, effectiveToday(state.settings)).count
+      : 0;
+    if (kind === "task" && record && (form.repeatable ? Number(form.maxRepetitions) : 1) < currentOccurrenceCount) {
+      notify(`This task already has ${currentOccurrenceCount} active completions on the selected date. Undo one before lowering the limit.`);
+      return;
+    }
+    if (kind === "task" && form.endDate && form.startDate > form.endDate) {
+      notify("End date cannot be before start date.");
+      return;
+    }
     if (kind === "goal" && (!Number.isFinite(Number(form.goalHours)) || Number(form.goalHours) <= 0)) return;
     if (kind === "task" && form.goalId && (!Number.isFinite(Number(form.goalContributionHours)) || Number(form.goalContributionHours) <= 0)) return;
     if (kind === "habit" && [form.habitBonus21, form.habitBonus50, form.habitBonus90].some(value => !Number.isFinite(Number(value)) || Number(value) < 0)) return;
+    if ((kind === "habit" || kind === "goal") && form.endDate && form.startDate > form.endDate) {
+      notify("End date cannot be before start date.");
+      return;
+    }
     const id = `${kind}-${Date.now()}`;
-    if (kind === "task") setState(s => ({ ...s, tasks: [...s.tasks, { id, title: form.title, description: form.description, category: form.category, importance: form.importance, difficulty: form.difficulty, dueDate: form.dueDate, recurrence: form.recurrence, repeatable: form.repeatable, maxRepetitions: form.repeatable ? Number(form.maxRepetitions) : 1, points: taskPoints, habitId: form.habitId || null, goalId: form.goalId || null, goalContributionHours: form.goalId ? Number(form.goalContributionHours) : 0, completions: 0, createdAt: utcTimestamp(), timeZone: s.settings.timezone }] }));
-    if (kind === "habit") setState(s => ({ ...s, habits: [...s.habits, { id, title: form.title, category: form.category, startDate: effectiveToday(s.settings), streak: 0, consistency: 0, color: "#72a789", history: [], milestoneBonuses: { 21: Number(form.habitBonus21), 50: Number(form.habitBonus50), 90: Number(form.habitBonus90) } }] }));
+    if (kind === "task") setState(s => {
+      const nextTask = {
+        id: record?.id || id,
+        title: form.title,
+        description: form.description,
+        category: form.category,
+        importance: form.importance,
+        difficulty: form.difficulty,
+        dueDate: form.startDate,
+        startDate: form.startDate,
+        endDate: form.recurrence === "One-time" ? form.startDate : form.endDate || null,
+        recurrence: form.recurrence,
+        repeatable: form.repeatable,
+        maxRepetitions: form.repeatable ? Number(form.maxRepetitions) : 1,
+        points: taskPoints,
+        habitId: form.habitId || null,
+        goalId: form.goalId || null,
+        goalContributionHours: form.goalId ? Number(form.goalContributionHours) : 0,
+        completions: record?.completions || 0,
+        completionIds: record?.completionIds || [],
+        createdAt: record?.createdAt || utcTimestamp(),
+        updatedAt: utcTimestamp(),
+        timeZone: record?.timeZone || s.settings.timezone
+      };
+      return {
+        ...s,
+        tasks: record
+          ? s.tasks.map(task => task.id === record.id ? nextTask : task)
+          : [...s.tasks, nextTask]
+      };
+    });
+    if (kind === "habit") setState(s => {
+      const nextHabit = {
+        ...(record || {}),
+        id: record?.id || id,
+        title: form.title,
+        category: form.category,
+        startDate: form.startDate,
+        endDate: form.endDate || null,
+        streak: record?.streak || 0,
+        consistency: record?.consistency || 0,
+        color: record?.color || "#72a789",
+        history: record?.history || [],
+        milestoneBonuses: { 21: Number(form.habitBonus21), 50: Number(form.habitBonus50), 90: Number(form.habitBonus90) },
+        updatedAt: utcTimestamp()
+      };
+      return {
+        ...s,
+        habits: record ? s.habits.map(habit => habit.id === record.id ? nextHabit : habit) : [...s.habits, nextHabit]
+      };
+    });
     if (kind === "goal") setState(s => {
       const targetHours = Number(form.goalHours);
       const nextGoal = {
@@ -959,8 +1082,8 @@ function Modal({ kind, record, state, setState, close, notify }) {
         description: form.description,
         category: form.category,
         importance: form.importance,
-        startDate: record?.startDate || effectiveToday(s.settings),
-        targetDate: form.targetDate,
+        startDate: form.startDate,
+        endDate: form.endDate || null,
         progress: record ? Math.min(100, (record.current / targetHours) * 100) : 0,
         current: record?.current || 0,
         target: targetHours,
@@ -986,20 +1109,38 @@ function Modal({ kind, record, state, setState, close, notify }) {
       };
     });
     if (kind === "journey") setState(s => ({ ...s, journeys: [{ id, title: form.title, duration: Number(form.duration), startDate: effectiveToday(s.settings), streak: 0, consistency: 0, milestones: [Number(form.duration)] }, ...s.journeys] }));
-    notify(`${kind[0].toUpperCase() + kind.slice(1)} ${kind === "goal" && record ? "updated" : "created"}`);
+    notify(`${kind[0].toUpperCase() + kind.slice(1)} ${(kind === "goal" || kind === "task" || kind === "habit") && record ? "updated" : "created"}`);
     close();
   };
-  const title = kind === "task" ? "Create task" : kind === "habit" ? "Create habit" : kind === "goal" ? record ? "Edit goal" : "Create goal" : "Start discipline journey";
+  const title = kind === "task" ? record ? "Edit task" : "Create task" : kind === "habit" ? record ? "Edit habit" : "Create habit" : kind === "goal" ? record ? "Edit goal" : "Create goal" : "Start discipline journey";
   return (
     <div className="modal-backdrop" onMouseDown={e => e.target === e.currentTarget && close()}>
       <form className="modal" onSubmit={submit}>
         <div className="modal-header"><h2>{title}</h2><button type="button" onClick={close}>×</button></div>
         <label>Name<input autoFocus required value={form.title} onChange={e => set("title", e.target.value)} placeholder={kind === "task" ? "e.g. Evening walk" : "Name"} /></label>
         {kind !== "journey" && <label>Category<select value={form.category} onChange={e => set("category", e.target.value)}>{DEFAULT_CATEGORIES.map(c => <option key={c}>{c}</option>)}</select></label>}
-        {kind === "habit" && <div className="form-grid habit-bonus-fields"><label>21-day bonus<input type="number" min="0" step="1" value={form.habitBonus21} onChange={e => set("habitBonus21", e.target.value)} /></label><label>50-day bonus<input type="number" min="0" step="1" value={form.habitBonus50} onChange={e => set("habitBonus50", e.target.value)} /></label><label>90-day bonus<input type="number" min="0" step="1" value={form.habitBonus90} onChange={e => set("habitBonus90", e.target.value)} /></label><p className="form-hint">These bonus points are added to every linked task completion while that streak tier is active.</p></div>}
+        {kind === "habit" && <>
+          <div className="form-grid"><label>Start date<input type="date" required value={form.startDate} onChange={e => set("startDate", e.target.value)} /></label><label>End date (optional)<input type="date" min={form.startDate} value={form.endDate || ""} onChange={e => set("endDate", e.target.value)} /></label></div>
+          <div className="form-grid habit-bonus-fields"><label>21-day bonus<input type="number" min="0" step="1" value={form.habitBonus21} onChange={e => set("habitBonus21", e.target.value)} /></label><label>50-day bonus<input type="number" min="0" step="1" value={form.habitBonus50} onChange={e => set("habitBonus50", e.target.value)} /></label><label>90-day bonus<input type="number" min="0" step="1" value={form.habitBonus90} onChange={e => set("habitBonus90", e.target.value)} /></label><p className="form-hint">These bonus points are added to every linked task completion while that streak tier is active.</p></div>
+        </>}
         {kind === "task" && <>
           <div className="form-grid"><label>Importance<select value={form.importance} onChange={e => set("importance", e.target.value)}>{["Low","Medium","High"].map(v => <option key={v}>{v}</option>)}</select></label><label>Difficulty<select value={form.difficulty} onChange={e => set("difficulty", e.target.value)}>{["Easy","Medium","Hard"].map(v => <option key={v}>{v}</option>)}</select></label></div>
-          <div className="form-grid"><label>Due date<input type="date" value={form.dueDate} onChange={e => set("dueDate", e.target.value)} /></label><label>Recurrence<select value={form.recurrence} onChange={e => set("recurrence", e.target.value)}>{["One-time","Daily","Weekly","Monthly","Quarterly","Half-yearly","Yearly","Custom"].map(v => <option key={v}>{v}</option>)}</select></label></div>
+          <label>Recurrence<select value={form.recurrence} onChange={e => {
+            const value = e.target.value;
+            setForm(current => ({
+              ...current,
+              recurrence: value,
+              endDate: value === "One-time" ? current.startDate : ""
+            }));
+          }}>{["One-time","Daily","Weekly","Monthly","Quarterly","Half-yearly","Yearly","Custom"].map(v => <option key={v}>{v}</option>)}</select></label>
+          <div className="form-grid"><label>{form.recurrence === "One-time" ? "Task date" : "Start date"}<input type="date" required value={form.startDate} onChange={e => {
+            const value = e.target.value;
+            setForm(current => ({
+              ...current,
+              startDate: value,
+              endDate: current.recurrence === "One-time" ? value : current.endDate && current.endDate < value ? value : current.endDate
+            }));
+          }} /></label>{form.recurrence !== "One-time" && <label>End date (optional)<input type="date" min={form.startDate} value={form.endDate || ""} onChange={e => set("endDate", e.target.value)} /></label>}</div>
           <label className="toggle-row"><span>Allow multiple completions</span><input type="checkbox" checked={form.repeatable} onChange={e => set("repeatable", e.target.checked)} /></label>
           {form.repeatable && <label>Maximum repetitions<input type="number" min="1" max="100" value={form.maxRepetitions} onChange={e => set("maxRepetitions", e.target.value)} /></label>}
           <label>Habit contribution (optional)<select value={form.habitId} onChange={e => set("habitId", e.target.value)}><option value="">No linked habit</option>{state.habits.map(habit => <option value={habit.id} key={habit.id}>{habit.title}</option>)}</select></label>
@@ -1019,11 +1160,11 @@ function Modal({ kind, record, state, setState, close, notify }) {
           <label>Description<input value={form.description} onChange={e => set("description", e.target.value)} placeholder="What outcome are you working toward?" /></label>
           <label>Priority<select value={form.importance} onChange={e => set("importance", e.target.value)}>{["Low","Medium","High"].map(value => <option key={value}>{value}</option>)}</select></label>
           <label>Estimated hours to complete<input type="number" min="0.1" max="100000" step="0.1" required value={form.goalHours} onChange={e => set("goalHours", e.target.value)} /></label>
-          <label>Target date<input type="date" required value={form.targetDate} onChange={e => set("targetDate", e.target.value)} /></label>
+          <div className="form-grid"><label>Start date<input type="date" required value={form.startDate} onChange={e => set("startDate", e.target.value)} /></label><label>End date (optional)<input type="date" min={form.startDate} value={form.endDate || ""} onChange={e => set("endDate", e.target.value)} /></label></div>
           <p className="form-hint">Each linked task completion adds its configured number of hours, including repetitions.</p>
         </>}
         {kind === "journey" && <label>Duration<select value={form.duration} onChange={e => set("duration", e.target.value)}>{[21,60,90].map(v => <option value={v} key={v}>{v} days</option>)}<option value="45">Custom · 45 days</option></select></label>}
-        <div className="modal-actions"><button type="button" className="secondary-button" onClick={close}>Cancel</button><button type="submit" className="primary-button">{kind === "goal" && record ? "Save changes" : "Create"}</button></div>
+        <div className="modal-actions"><button type="button" className="secondary-button" onClick={close}>Cancel</button><button type="submit" className="primary-button">{(kind === "goal" || kind === "task" || kind === "habit") && record ? "Save changes" : "Create"}</button></div>
       </form>
     </div>
   );

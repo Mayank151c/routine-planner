@@ -75,6 +75,14 @@ Support at least:
 
 Generate occurrences from the recurrence definition. Preserve historical occurrences and completion records even if the task definition is later edited or disabled. Editing a recurring task must not rewrite its past history.
 
+Editing a task updates its future definition while preserving active completion IDs, counts, original creation metadata, and historical ledger snapshots. Repetition limits cannot be reduced below active completions.
+
+Task completion UI is date-derived: changing the selected/test date must display and mutate that occurrence's active ledger records without leaking another date's completion state.
+
+Every task has a start date and optional inclusive end date. One-time tasks automatically use the same start/end date; recurring and custom tasks default to no end date.
+
+Habits and goals also have start/end active windows. They are omitted from their primary views outside that window, and linked task contributions only apply while the linked habit or goal is active.
+
 ### Repetition within a period
 
 A task can optionally be completed more than once within its configured period.
@@ -86,6 +94,7 @@ A task can optionally be completed more than once within its configured period.
 - Each valid completion is recorded separately and can earn the configured task points.
 - Enforce the maximum for the relevant occurrence/period.
 - Reset the count according to the task's recurrence period (daily, weekly, monthly, or the configured custom period).
+- Completion caps are shared across the whole recurrence period: weekly periods start Monday; monthly, quarterly, half-yearly, and yearly periods use calendar boundaries. One-time and custom tasks remain tied to their configured due date.
 - Treat the minimum as a target, not a restriction on logging: a task with a minimum of 1 and maximum of 3 can be completed once, twice, or three times.
 - Prevent duplicate completion records and duplicate point awards.
 

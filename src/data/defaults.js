@@ -11,7 +11,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   monthlyTarget: 2000,
   showTestDate: false,
   testDate: null,
-  hiddenHabitIds: []
+
 });
 
 export const DEFAULT_CATEGORIES = Object.freeze([
@@ -39,8 +39,8 @@ export const createDefaultForm = (timeZone = DEFAULT_SETTINGS.timezone) => ({
   habitBonus21: 5,
   habitBonus50: 10,
   habitBonus90: 20,
-  dueDate: todayKey(timeZone),
-  targetDate: shiftDate(30, timeZone),
+  startDate: todayKey(timeZone),
+  endDate: "",
   duration: 21
 });
 

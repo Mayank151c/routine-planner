@@ -32,5 +32,15 @@
 - Added Firebase Hosting SPA configuration and project deployment commands for `rhythm-e22e4`.
 - Added installable PWA support, offline app-shell caching, Firebase IndexedDB persistence, queued sync status, and prompt-based service-worker updates.
 - Dashboard points trend now uses weekly ledger data with target-status colors, a bell SVG replaces the notification glyph, and a safe local demo workspace is available from sign-in.
+- Removed Notifications from sidebar and mobile navigation because notifications remain available from the topbar.
+- Fixed mobile page toolbars so New Task/Habit/Goal actions wrap to a full-width row without overflowing.
+- Added task editing with prefilled fields while preserving active completions and historical ledger entries.
+- Test-date changes now load task completion state from the selected occurrence date instead of the task's cached current-date state.
+- Task repetition caps now reset by recurrence period, including weekly, monthly, quarterly, half-yearly, and yearly boundaries.
+- One-time and custom tasks now appear only on their configured due date.
+- Added inclusive start/end active windows to all task creation and editing flows.
+- Added start/end active windows and edit support to habits and goals; removed custom habit hiding.
+- Added start/end active windows and editing to habits and goals, removed custom habit hiding, and filtered linked contributions while inactive.
+- Removed the separate due-date input; one-time/custom tasks use one task date, while recurring tasks default to no end date.
 - Added Firebase email/password authentication, Firestore user-state sync, explicit local migration, emulator configuration, and setup documentation.
 - Added a Settings action to restore the managed demo seed after resetting local data.
